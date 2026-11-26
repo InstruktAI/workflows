@@ -15,8 +15,9 @@ version, and the project's own build and publication receive that version in the
 same run.
 
 This context decides whether a judgment is valid, which provider judges, which
-version a run releases, and what it hands to the project. What the project
-builds, where it publishes and when it starts a run belong to the project.
+version a run hands over, and what it hands to the project. Building,
+publishing, recording a completed release and starting a run are the project's,
+under `sdlc/policy/ci-pipeline-conventions` (Shared workflows).
 
 ## Canonical fields
 
@@ -25,10 +26,10 @@ builds, where it publishes and when it starts a run belong to the project.
 - A run captures one revision of the default branch when it starts. The
   judgment, the version and the handoff all concern that revision, whatever
   lands on the branch while the run is under way.
-- The baseline is the project's last completed release. A run whose build or
-  publication did not complete leaves the baseline where it was.
-- Runs of one project are serialized: a run starts its work only after the
-  previous run has finished.
+- The baseline is the project's last completed release, as the project's own
+  record of completed releases holds it. The project's publication writes that
+  record; this workflow reads it, as the baseline and as the versions already
+  used.
 
 ### Judgment
 
@@ -40,25 +41,25 @@ builds, where it publishes and when it starts a run belong to the project.
 - A missing, malformed or incomplete report, or one with a classification
   outside the allowed values, is not a judgment. Only a valid, complete
   judgment decides a version.
-- The judge can read the interval and nothing that changes the repository or
-  publishes. Its report is validated before any later stage uses it.
+- The judge can read the interval only. Nothing it holds changes the repository
+  or publishes, and its report is validated before any later stage uses it.
 
 ### Providers and failover
 
 - The project configures an ordered list of providers and passes each
   provider's credential. Claude, on its long-lived subscription token, and
-  Codex are supported.
+  Codex are supported; Claude judges first and Codex second unless the project
+  orders them otherwise.
 - A provider that does not return a valid judgment, for any reason, including
   exhausted quota, an execution error or an invalid report, is unsuccessful,
-  and the next provider in the list judges. Each provider is tried at most once
-  per run.
+  and the next provider in the list judges.
 - Every unsuccessful attempt remains visible in the run with its reason, also
   when a later provider succeeds.
 - A valid judgment of `none` ends the assessment; no further provider is asked.
-- When no provider returns a valid judgment, the run releases nothing and
+- When no provider returns a valid judgment, the run hands over no version and
   fails.
-- A run uses Claude's credential as the project passes it and stores nothing
-  back for a later run.
+- A run uses Claude's credential as the project passes it and stores nothing of
+  it back for a later run.
 
 ### Version decision
 
@@ -67,16 +68,13 @@ baseline's version:
 
 | Classification | Baseline 1.0.0 or later | Baseline below 1.0.0 |
 | -------------- | ----------------------- | -------------------- |
-| `major`        | next major              | next minor           |
 | `minor`        | next minor              | next minor           |
 | `patch`        | next patch              | next patch           |
 | `none`         | no release              | no release           |
 
-- Below 1.0.0 the minor position carries incompatible changes, so a breaking
-  change never declares 1.0.0 by itself. 1.0.0 is reached only through a stated
-  version.
-- A version is released at most once, and every released version is higher
-  than the baseline's.
+- From 1.0.0, a `major` classification takes the next major.
+- The workflow never decides or hands over a version at or below the
+  baseline's, or one the project's record already holds.
 
 ### Stated version
 
@@ -87,15 +85,13 @@ baseline's version:
 
 ### First release
 
-- A project with no completed release releases the version it currently
-  declares. No judgment of a version step is made, because there is no baseline
-  to step from.
+- A project with no completed release hands its build and publication the
+  version it currently declares, with no judgment of a version step.
 
 ### Dry run
 
-- A dry run judges and decides the version exactly as a release would, tells
-  the project's jobs that the run is a dry run, and releases nothing. The
-  baseline stays where it was.
+- A dry run judges and decides the version exactly as a release would, then
+  hands the project's jobs a dry-run signal instead of a version to publish.
 
 ### Handoff
 
@@ -106,8 +102,7 @@ baseline's version:
 
 ### Execution
 
-- Every stage runs on a GitHub-hosted runner. The workflow needs no machine of
-  the project's own.
+- Every stage of this workflow runs on a GitHub-hosted runner.
 
 ## Allowed values
 
@@ -134,7 +129,7 @@ And the project's build and publication receive that version, the judged revisio
 ```gherkin
 Given a maintainer's project has no functional or public-contract change since its last completed release
 When a release run starts
-Then the run finishes successfully without releasing
+Then the run finishes successfully without handing over a version
 And it states that the change warranted no release
 ```
 
@@ -153,7 +148,7 @@ And the first provider's failure and its reason remain visible in the run
 ```gherkin
 Given no provider a maintainer's project configures returns a valid, complete judgment
 When a release run starts
-Then nothing is released
+Then no version is handed to the project's build and publication
 And the run fails, showing each provider's reason
 ```
 
@@ -172,7 +167,6 @@ Given a maintainer states a version higher than their project's last release and
 When they request a release at that version
 Then the project's build and publication receive that version
 And the release notes list every commit since the last release
-And an AI summary that cannot be produced does not hold the release back
 ```
 
 ### UC-JR7: A dry run shows what would be released
@@ -181,8 +175,7 @@ And an AI summary that cannot be produced does not hold the release back
 Given a maintainer's project has changes since its last completed release
 When the maintainer requests a dry run
 Then they see the judgment and the version it leads to
-And nothing is released
-And the next run judges against the same last release
+And the project's build and publication receive a dry-run signal instead of a version to publish
 ```
 
 ## Known caveats
@@ -190,3 +183,5 @@ And the next run judges against the same last release
 - The classification is a model's assessment of the change. Nothing checks it
   against the project's published interface independently; a project that needs
   a different version states it.
+- Below 1.0.0, the version a `major` classification leads to is not yet
+  specified.
