@@ -56,8 +56,8 @@ under `sdlc/policy/ci-pipeline-conventions` (Shared workflows).
 - Every unsuccessful attempt remains visible in the run with its reason, also
   when a later provider succeeds.
 - A valid judgment of `none` ends the assessment; no further provider is asked.
-- When no provider returns a valid judgment, the run hands over no version and
-  fails.
+- When no provider returns a valid judgment, the workflow hands over no
+  version and fails.
 - A run uses Claude's credential as the project passes it and stores nothing of
   it back for a later run.
 
@@ -90,8 +90,9 @@ baseline's version:
 
 ### Dry run
 
-- A dry run judges and decides the version exactly as a release would, then
-  hands the project's jobs a dry-run signal instead of a version to publish.
+- A dry run judges, decides the version and hands over the version, the
+  captured revision and the release notes exactly as a release would, together
+  with a dry-run signal.
 
 ### Handoff
 
@@ -124,12 +125,12 @@ And the version follows from that judgment and the last release's version
 And the project's build and publication receive that version, the judged revision and its release notes in the same run
 ```
 
-### UC-JR2: A change that warrants no release releases nothing
+### UC-JR2: A change that warrants no release hands over no version
 
 ```gherkin
 Given a maintainer's project has no functional or public-contract change since its last completed release
 When a release run starts
-Then the run finishes successfully without handing over a version
+Then the workflow finishes successfully without handing over a version
 And it states that the change warranted no release
 ```
 
@@ -143,13 +144,13 @@ Then the next provider judges the change
 And the first provider's failure and its reason remain visible in the run
 ```
 
-### UC-JR4: Without a valid judgment nothing is released
+### UC-JR4: Without a valid judgment no version is handed over
 
 ```gherkin
 Given no provider a maintainer's project configures returns a valid, complete judgment
 When a release run starts
 Then no version is handed to the project's build and publication
-And the run fails, showing each provider's reason
+And the workflow fails, showing each provider's reason
 ```
 
 ### UC-JR5: A project makes its first release
@@ -175,7 +176,7 @@ And the release notes list every commit since the last release
 Given a maintainer's project has changes since its last completed release
 When the maintainer requests a dry run
 Then they see the judgment and the version it leads to
-And the project's build and publication receive a dry-run signal instead of a version to publish
+And the project's build and publication receive that version, the judged revision and the release notes together with a dry-run signal
 ```
 
 ## Known caveats
