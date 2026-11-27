@@ -15,41 +15,46 @@ version, and the project's own build and publication receive that version in the
 same run.
 
 This context decides whether a judgment is valid, which provider judges, which
-version a run hands over, and what it hands to the project. Building,
-publishing, recording a completed release and starting a run are the project's,
-under `sdlc/policy/ci-pipeline-conventions` (Shared workflows).
+version a run hands over, what it hands to the project, and how Codex's saved
+login is kept. Building, publishing, recording a completed release, starting a
+run and queuing runs are the project's, under
+`sdlc/policy/ci-pipeline-conventions` (Shared workflows).
 
 ## Canonical fields
 
 ### Interval and baseline
 
-- A run captures one revision of the default branch when it starts. The
-  judgment, the version and the handoff all concern that revision, whatever
-  lands on the branch while the run is under way.
+- A run judges, versions and hands over the commit the caller's run was started
+  for: the commit the caller's earlier jobs checked. It never moves to a newer
+  commit that lands on the default branch while the run is under way.
 - The baseline is the project's last completed release, as the project's own
   record of completed releases holds it. The project's publication writes that
   record; this workflow reads it, as the baseline and as the versions already
   used.
+- When the captured commit is the baseline's commit, no provider is asked: the
+  workflow finishes successfully without handing over a version and states that
+  there is nothing new.
 
 ### Judgment
 
 - The judge assesses the actual change between the baseline and the captured
-  revision. Commit messages guide where it looks; they do not decide the
-  classification.
+  commit. It inspects the interval with bounded, read-only repository tools and
+  traces the change's effect on public behavior through the code. Commit
+  messages guide where it looks; they do not decide the classification.
 - A judgment states a classification, whether the assessment completed, and a
   summary of the change for the project's users.
 - A missing, malformed or incomplete report, or one with a classification
   outside the allowed values, is not a judgment. Only a valid, complete
   judgment decides a version.
-- The judge can read the interval only. Nothing it holds changes the repository
-  or publishes, and its report is validated before any later stage uses it.
+- The judge's tools read the repository only. Nothing it holds changes the
+  repository or publishes, and its report is validated before any later stage
+  uses it.
 
 ### Providers and failover
 
-- The project configures an ordered list of providers and passes each
-  provider's credential. Claude, on its long-lived subscription token, and
-  Codex are supported; Claude judges first and Codex second unless the project
-  orders them otherwise.
+- The project configures an ordered list of providers. Claude and Codex are
+  supported, both on subscription auth; Claude judges first and Codex second
+  unless the project orders them otherwise.
 - A provider that does not return a valid judgment, for any reason, including
   exhausted quota, an execution error or an invalid report, is unsuccessful,
   and the next provider in the list judges.
@@ -58,8 +63,22 @@ under `sdlc/policy/ci-pipeline-conventions` (Shared workflows).
 - A valid judgment of `none` ends the assessment; no further provider is asked.
 - When no provider returns a valid judgment, the workflow hands over no
   version and fails.
-- A run uses Claude's credential as the project passes it and stores nothing of
-  it back for a later run.
+- Claude judges on the long-lived subscription token the project passes; a run
+  stores nothing of it back for a later run.
+
+### Codex saved login
+
+- Codex judges on a saved subscription login that this workflow keeps for the
+  project. A maintainer seeds it through the workflow, and reseeds it the same
+  way after its refresh fails or is revoked.
+- Every run in which Codex runs keeps the login Codex refreshed, for the next
+  run. The login stays usable for failover through a stretch of runs in which
+  Claude judged every time.
+- The saved login is usable only by the project's release workflow, on a public
+  repository too.
+- One saved login serves one project's serialized release runs; the project
+  queues its runs so that no two use it at once.
+- A project that configures Claude alone releases without a saved Codex login.
 
 ### Version decision
 
@@ -68,11 +87,12 @@ baseline's version:
 
 | Classification | Baseline 1.0.0 or later | Baseline below 1.0.0 |
 | -------------- | ----------------------- | -------------------- |
+| `major`        | next major              | next minor           |
 | `minor`        | next minor              | next minor           |
 | `patch`        | next patch              | next patch           |
 | `none`         | no release              | no release           |
 
-- From 1.0.0, a `major` classification takes the next major.
+- 1.0.0 is reached only through a stated version.
 - The workflow never decides or hands over a version at or below the
   baseline's, or one the project's record already holds.
 
@@ -87,17 +107,20 @@ baseline's version:
 
 - A project with no completed release hands its build and publication the
   version it currently declares, with no judgment of a version step.
+- Its release notes list every commit reachable from the captured commit, with
+  an AI summary when a provider can produce one; a missing summary does not hold
+  the release back.
 
 ### Dry run
 
 - A dry run judges, decides the version and hands over the version, the
-  captured revision and the release notes exactly as a release would, together
+  captured commit and the release notes exactly as a release would, together
   with a dry-run signal.
 
 ### Handoff
 
 - The run hands the project's build and publication the decided version, the
-  captured revision and the release notes, in the same run.
+  captured commit and the release notes, in the same run.
 - The release notes carry the judgment's summary, when there is one, and every
   commit in the interval with its subject. A summary never shortens that list.
 
@@ -122,7 +145,7 @@ And its default branch has changed since that release
 When a release run starts
 Then an AI judges the change since that release
 And the version follows from that judgment and the last release's version
-And the project's build and publication receive that version, the judged revision and its release notes in the same run
+And the project's build and publication receive that version, the judged commit and its release notes in the same run
 ```
 
 ### UC-JR2: A change that warrants no release hands over no version
@@ -159,6 +182,7 @@ And the workflow fails, showing each provider's reason
 Given a maintainer's project calls the shared release workflow and has never released
 When its first release run starts
 Then the project's build and publication receive the version the project currently declares
+And its release notes list every commit reachable from the released commit
 ```
 
 ### UC-JR6: A maintainer releases a version they choose
@@ -176,7 +200,25 @@ And the release notes list every commit since the last release
 Given a maintainer's project has changes since its last completed release
 When the maintainer requests a dry run
 Then they see the judgment and the version it leads to
-And the project's build and publication receive that version, the judged revision and the release notes together with a dry-run signal
+And the project's build and publication receive that version, the judged commit and the release notes together with a dry-run signal
+```
+
+### UC-JR8: A run with nothing new asks no AI
+
+```gherkin
+Given a maintainer's project has no commit since its last completed release
+When a release run starts
+Then no AI provider is asked to judge
+And the workflow finishes successfully without handing over a version, stating that there is nothing new
+```
+
+### UC-JR9: A maintainer sets up Codex as a fallback judge
+
+```gherkin
+Given a maintainer's project releases through the shared release workflow
+When the maintainer seeds Codex's subscription login through the workflow
+Then later release runs can fall back to Codex
+And each run in which Codex judges leaves its refreshed login for the next run
 ```
 
 ## Known caveats
@@ -184,5 +226,3 @@ And the project's build and publication receive that version, the judged revisio
 - The classification is a model's assessment of the change. Nothing checks it
   against the project's published interface independently; a project that needs
   a different version states it.
-- Below 1.0.0, the version a `major` classification leads to is not yet
-  specified.
