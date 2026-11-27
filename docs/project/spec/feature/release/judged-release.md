@@ -14,12 +14,12 @@ completed release, the version follows from that judgment and the last release's
 version, and the project's own build and publication receive that version in the
 same run.
 
-This context decides whether a judgment is valid, which provider judges, which
-version a run hands over, what it hands to the project, and how Codex's saved
-login is kept. Building, publishing, recording a completed release, starting
-trusted default-branch runs, scoping workflow credentials and environments, and
-queuing runs are the project's, under `sdlc/policy/ci-pipeline-conventions`
-(Shared workflows).
+This context decides whether a run's branch and trigger are permitted, whether
+a judgment is valid, which provider judges, which version a run hands over,
+what it hands to the project, and how Codex's saved login is kept. Building,
+publishing, recording a completed release, starting trusted default-branch
+runs, scoping workflow credentials and environments, and queuing runs are the
+project's, under `sdlc/policy/ci-pipeline-conventions` (Shared workflows).
 
 ## Canonical fields
 
@@ -142,9 +142,12 @@ baseline's version:
 ### Execution
 
 - Every stage of this workflow runs on a GitHub-hosted runner.
-- Release runs execute only on the default branch from trusted triggers
-  (schedule, push to the default branch, or manual dispatch — never pull-request
-  triggers).
+- Runs of this workflow — release runs and Codex seed/reseed runs alike —
+  execute only on the default branch from trusted triggers (such as schedule,
+  push to the default branch, or manual dispatch), excluding pull-request and
+  other untrusted external triggers. An invocation from a non-default branch or
+  an untrusted trigger fails closed visibly with a reason without invoking any
+  AI provider, accessing saved provider credentials, or handing over a version.
 
 ## Allowed values
 
