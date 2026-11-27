@@ -16,9 +16,10 @@ same run.
 
 This context decides whether a judgment is valid, which provider judges, which
 version a run hands over, what it hands to the project, and how Codex's saved
-login is kept. Building, publishing, recording a completed release, starting a
-run and queuing runs are the project's, under
-`sdlc/policy/ci-pipeline-conventions` (Shared workflows).
+login is kept. Building, publishing, recording a completed release, starting
+trusted default-branch runs, scoping workflow credentials and environments, and
+queuing runs are the project's, under `sdlc/policy/ci-pipeline-conventions`
+(Shared workflows).
 
 ## Canonical fields
 
@@ -31,9 +32,9 @@ run and queuing runs are the project's, under
   record of completed releases holds it. The project's publication writes that
   record; this workflow reads it, as the baseline and as the versions already
   used.
-- When the captured commit is the baseline's commit, no provider is asked: the
-  workflow finishes successfully without handing over a version and states that
-  there is nothing new.
+- In a judged (automatic) run, when the captured commit is the baseline's
+  commit, no provider is asked: the workflow finishes successfully without
+  handing over a version and states that there is nothing new.
 
 ### Judgment
 
@@ -59,7 +60,8 @@ run and queuing runs are the project's, under
   exhausted quota, an execution error or an invalid report, is unsuccessful,
   and the next provider in the list judges.
 - Every unsuccessful attempt remains visible in the run with its reason, also
-  when a later provider succeeds.
+  when a later provider succeeds, without disclosing caller-supplied or
+  dynamically refreshed credentials.
 - A valid judgment of `none` ends the assessment; no further provider is asked.
 - When no provider returns a valid judgment, the workflow hands over no
   version and fails.
@@ -74,11 +76,17 @@ run and queuing runs are the project's, under
 - Every run in which Codex runs keeps the login Codex refreshed, for the next
   run. The login stays usable for failover through a stretch of runs in which
   Claude judged every time.
-- The saved login is usable only by the project's release workflow, on a public
-  repository too.
+- Across seed/reseed intake, initial seeded state, and post-refresh persisted
+  state — on a public repository too — this workflow protects the saved login so
+  it cannot be read or reused from public repository outputs or without the
+  caller-scoped access/credential boundary, and never discloses caller-supplied
+  or dynamically refreshed credentials in logs, failure reasons, or release
+  notes. Restricting that credential or environment access exclusively to the
+  release workflow is the consuming project's part.
 - One saved login serves one project's serialized release runs; the project
   queues its runs so that no two use it at once.
-- A project that configures Claude alone releases without a saved Codex login.
+- When a caller configures Claude alone, this workflow completes judging,
+  version decision, and handoff without a saved Codex login.
 
 ### Version decision
 
@@ -101,15 +109,21 @@ baseline's version:
 - A maintainer can request a release at a stated version. It must be a stable
   semantic version, higher than the baseline's and not yet used.
 - The stated version replaces the judged one. The judge is asked only for a
-  summary, and a missing summary does not hold the release back.
+  summary; every unsuccessful summary attempt and its reason remain visible in
+  the run (without disclosing credentials), and an absent summary does not
+  prevent this workflow from handing over the stated version and deterministic
+  commit-list notes.
 
 ### First release
 
-- A project with no completed release hands its build and publication the
-  version it currently declares, with no judgment of a version step.
+- For a project with no completed release, this workflow hands the project's
+  build and publication the version the caller declares, with no judgment of a
+  version step.
 - Its release notes list every commit reachable from the captured commit, with
-  an AI summary when a provider can produce one; a missing summary does not hold
-  the release back.
+  an AI summary when a provider can produce one; every unsuccessful summary
+  attempt and its reason remain visible in the run (without disclosing
+  credentials), and an absent summary does not prevent this workflow from
+  handing over the declared version and deterministic commit-list notes.
 
 ### Dry run
 
@@ -121,12 +135,16 @@ baseline's version:
 
 - The run hands the project's build and publication the decided version, the
   captured commit and the release notes, in the same run.
-- The release notes carry the judgment's summary, when there is one, and every
-  commit in the interval with its subject. A summary never shortens that list.
+- The release notes carry the AI summary, when there is one, and every commit in
+  the interval with its subject, and disclose no caller-supplied or dynamically
+  refreshed credentials. A summary never shortens that list.
 
 ### Execution
 
 - Every stage of this workflow runs on a GitHub-hosted runner.
+- Release runs execute only on the default branch from trusted triggers
+  (schedule, push to the default branch, or manual dispatch — never pull-request
+  triggers).
 
 ## Allowed values
 
@@ -207,7 +225,7 @@ And the project's build and publication receive that version, the judged commit 
 
 ```gherkin
 Given a maintainer's project has no commit since its last completed release
-When a release run starts
+When a judged release run starts without a stated version
 Then no AI provider is asked to judge
 And the workflow finishes successfully without handing over a version, stating that there is nothing new
 ```
