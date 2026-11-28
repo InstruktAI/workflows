@@ -8,12 +8,14 @@ delivered_by:
 
 ## Purpose
 
-Defines the structural architecture of `.github/workflows/judged-release.yml`
-and its helper tooling under `scripts/judged-release/` so any consuming
-repository composes intelligence-operated releases on GitHub-hosted Ubuntu
-runners without duplicating judging, versioning, failover, or Codex
-auth-lifecycle logic (`sdlc/policy/ci-pipeline-conventions`,
-`sdlc/policy/security-awareness`, `general/principle/intelligence-boundaries`).
+Defines the structural architecture, wire contracts, job topology, security
+confinement, durable state machine, and self-test isolation of
+`.github/workflows/judged-release.yml` and `scripts/judged-release/`, realizing
+`project/workflows/spec/domain/release` and
+`project/workflows/spec/feature/release/judged-release` under
+`sdlc/policy/ci-pipeline-conventions`, `sdlc/policy/security-awareness`,
+`sdlc/policy/state-storage`, `sdlc/policy/no-inline-logic`,
+`sdlc/policy/substrate-anchoring`, and `general/principle/intelligence-boundaries`.
 
 ## Inputs/Outputs
 
@@ -23,210 +25,273 @@ auth-lifecycle logic (`sdlc/policy/ci-pipeline-conventions`,
 | --- | --- | --- | --- |
 | `operation` | `string` | `'release'` | Closed set: `release`, `dry-run`, `seed`, `reseed`. |
 | `version` | `string` | `''` | Optional explicit stable SemVer (`X.Y.Z` or `<tag-prefix>X.Y.Z`); normalized to bare `X.Y.Z`. |
-| `initial-version` | `string` | `''` | Project's declared stable SemVer (`X.Y.Z`), required on first release when `version` is empty. |
-| `providers` | `string` | `'claude,codex'` | Non-empty deduplicated comma-separated ordered list over `{claude, codex}`. |
-| `codex-environment` | `string` | `'codex-release'` | Calling repo's protected GitHub Environment holding Codex secrets; attached only on Codex jobs, which are skipped when Codex is unconfigured. |
-| `codex-keepalive-days` | `number` | `7` | Integer in `[1, 30]`; refresh threshold for cold-fallback keepalive on Claude-judged runs. |
-| `tag-prefix` | `string` | `'v'` | Tag prefix used to match completed GitHub Releases and format `tag`. |
-| `claude-model` | `string` | `''` | Optional Claude model override. |
-| `codex-model` | `string` | `''` | Optional Codex model override. |
+| `initial-version` | `string` | `''` | Project's declared stable SemVer (`X.Y.Z`); consulted only on first release when `version` is empty. |
+| `providers` | `string` | `'claude,codex'` | Non-empty comma-separated ordered list over `{claude, codex}`; duplicates are rejected fail-closed. |
+| `codex-environment` | `string` | `'codex-release'` | Calling repo's protected GitHub Environment holding Codex secrets; attached only on Codex jobs via a guaranteed non-empty expression. |
+| `tag-prefix` | `string` | `'v'` | Git-tag-safe prefix used to match completed GitHub Releases and format `tag` (regex-escaped on match). |
+| `claude-model` | `string` | `''` | Optional Claude model override matching the strict identifier allowlist. |
+| `codex-model` | `string` | `''` | Optional Codex model override matching the strict identifier allowlist. |
 
 ### `on.workflow_call` secrets
 
 | Secret | Required | Scope & consumption |
 | --- | --- | --- |
-| `CLAUDE_CODE_OAUTH_TOKEN` | `false` | Long-lived Claude subscription token (`claude setup-token`). Read only by Claude judge jobs; never stored back. |
-| `CODEX_AUTH_AGE_IDENTITY` | `false` | `age` X25519 private identity (`AGE-SECRET-KEY-1...`). Stored in the caller's `codex-environment`; read only by `seed-codex`, `judge-*-codex`, and `keepalive-codex` jobs. |
-| `CODEX_AUTH_SEED` | `false` | Initial/replacement Codex `auth.json`. Stored in the caller's `codex-environment`; read only by `seed-codex` during `operation: seed` or `operation: reseed`, never by release/dry-run jobs and never passed via workflow inputs. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `false` | Long-lived Claude subscription token. Read only by Claude judge jobs; never stored back. |
+| `CODEX_AUTH_AGE_IDENTITY` | `false` | `age` X25519 private identity. Stored in `codex-environment`; bound via `env:` only on Codex seed, pre-run restore, and post-run settle steps. |
+| `CODEX_AUTH_SEED` | `false` | Initial or replacement Codex `auth.json`. Stored in `codex-environment`; read only by `seed-codex` during `operation: seed` or `reseed`, never via workflow inputs and never during `release`/`dry-run`. |
 
-Same-organization callers using a protected environment pass `secrets: inherit`
-so Codex jobs resolve environment secrets with environment precedence;
-Claude-only callers may pass `CLAUDE_CODE_OAUTH_TOKEN` explicitly without
-`secrets: inherit` or any Codex environment.
+### Caller prerequisites
+
+- **CI ordering:** Caller composes `judged-release.yml` after its own check
+  jobs via `needs:` in the same workflow run.
+- **Serialization:** Caller serializes release runs under one `concurrency`
+  group with `cancel-in-progress: false`.
+- **Completed-release record:** Caller publishes completed releases as
+  non-draft, non-prerelease GitHub Releases tagged `<tag-prefix>X.Y.Z` and
+  honors `dry-run == 'true'` by publishing nothing.
+- **Environment and secret isolation:**
+  - When Codex is configured (same-organization/enterprise callers), the caller
+    passes `secrets: inherit`, configures `codex-environment` with a deployment
+    branch policy restricted exclusively to the default branch, keeps
+    `CODEX_AUTH_AGE_IDENTITY` and `CODEX_AUTH_SEED` strictly in
+    `codex-environment`, governs default-branch workflow edits so only the
+    release workflow references `codex-environment` (or attaches a custom
+    deployment protection rule GitHub App), and isolates unrelated
+    publish/deploy/signing secrets in separate GitHub Environments rather than
+    repository or organization scope.
+  - Claude-only callers pass `providers: claude` and explicit
+    `CLAUDE_CODE_OAUTH_TOKEN` without `secrets: inherit` or any Codex
+    environment.
+  - Cross-organization callers cannot use `secrets: inherit` and therefore use
+    Claude-only explicit secret passing or an intra-organization mirror.
 
 ### `on.workflow_call` outputs
 
+Workflow outputs coalesce across `jobs.decide.outputs.*` and
+`jobs.seed-codex.outputs.*`, with `commit` sourced from
+`jobs.guard.outputs.captured_sha`:
+
 | Output | Values / format | Meaning |
 | --- | --- | --- |
-| `released` | `'true'` \| `'false'` | Whether a version is handed over (`'true'` on releasable `release` and `dry-run` outcomes; `'false'` on `no-change`, `no-release`, `seed`, `reseed`). |
+| `released` | `'true'` \| `'false'` | `'true'` on releasable `release`/`dry-run` outcomes; `'false'` on `no-change`, `no-release`, `seed`, `reseed`. |
 | `version` | `X.Y.Z` or `''` | Decided, declared, or stated bare SemVer when `released == 'true'`. |
 | `tag` | `<tag-prefix>X.Y.Z` or `''` | Tag corresponding to `version`. |
 | `commit` | 40-hex SHA | Triggering run's captured commit (`github.sha`). |
-| `dry-run` | `'true'` \| `'false'` | Dry-run signal (`'true'` when `operation == 'dry-run'`). |
+| `dry-run` | `'true'` \| `'false'` | `'true'` when `operation == 'dry-run'`, `'false'` otherwise (including `seed`/`reseed`). |
 | `decision-mode` | `judged` \| `first-release` \| `stated` \| `no-change` \| `no-release` \| `seed` \| `reseed` | Resolution path taken by the run. |
 | `classification` | `none` \| `patch` \| `minor` \| `major` \| `''` | Validated AI classification on judged runs; empty otherwise. |
 | `provider` | `claude` \| `codex` \| `''` | Winning AI provider; empty when none ran or none succeeded on a non-judged path. |
 | `baseline-version` | `X.Y.Z` or `''` | Resolved completed-release baseline version. |
 | `baseline-commit` | 40-hex SHA or `''` | Resolved completed-release baseline commit SHA. |
-| `notes-artifact` | artifact name or `''` | Name of the immutable run artifact (`judged-release-notes-<run_id>-<run_attempt>`) containing `release-notes.md`, `github-release-body.md`, and `release-handoff.json`. |
-| `notes-truncated-for-github-release` | `'true'` \| `'false'` | `'true'` only when `release-notes.md` exceeds GitHub Releases' 125,000-character body ceiling and `github-release-body.md` summarizes the commit list with a pointer to the complete `release-notes.md` / git interval. |
+| `notes-artifact` | artifact name or `''` | Name of the immutable run artifact (`judged-release-notes-<run_id>-<run_attempt>`) on releasable runs; empty otherwise. |
+| `notes-truncated-for-github-release` | `'true'` \| `'false'` | `'true'` only when `release-notes.md` exceeds the 125,000 UTF-16 code-unit GitHub Releases body ceiling; `'false'` otherwise (including `seed`/`reseed`). |
 
 ### Handoff artifact layout (`notes-artifact`)
 
 - `release-notes.md`: Complete UTF-8 Markdown release notes carrying the
   validated AI summary (when present) and every commit in the interval
-  (`baseline..captured` or reachable from `captured` on first release) with its
-  abbreviated SHA and subject, or an explicit 0-new-commit promotion note on a
-  stated-version run at `captured == baseline`. Never truncated and never routed
-  through `GITHUB_OUTPUT`.
-- `github-release-body.md`: Byte-identical to `release-notes.md` whenever it
-  fits within 125,000 UTF-16 code units; otherwise carries the heading, AI
-  summary (when present), total commit count, comparison link, and an explicit
-  pointer to the full `release-notes.md` artifact and git range so GitHub
-  Releases API calls never fail with `422` and commits are never silently
-  dropped.
+  (`baseline..captured`, reachable from `captured` on first release, or an
+  explicit 0-new-commit promotion note on a stated-version run at
+  `captured == baseline`) with abbreviated SHA and subject. Never truncated and
+  never routed through `GITHUB_OUTPUT`.
+- `github-release-body.md`: Byte-identical to `release-notes.md` when within
+  the GitHub Releases body ceiling; otherwise carries heading, AI summary (when
+  present), total commit count, comparison link, and explicit pointer to the
+  complete `release-notes.md` artifact and Git interval.
 - `release-handoff.json`: Structured handoff record (`version`, `tag`,
   `commit`, `dry_run`, `decision_mode`, `classification`, `provider`,
   `baseline_version`, `baseline_commit`, `commit_count`,
   `notes_truncated_for_github_release`, `attempts`).
 
-### Structured AI report schemas
+### Wire schemas
 
-- **Judgment schema (`ai_task == 'judge'`):** Strict JSON object
-  (`additionalProperties: false`) requiring:
-  - `classification`: enum `["none", "patch", "minor", "major"]`
-  - `rationale`: non-empty string
-  - `contract_changes`: array of objects (`surface`, `item`, `change_type` in
-    `["added", "modified", "removed"]`, `details`; `additionalProperties: false`)
-  - `release_notes`: string (consumer-facing summary; may be empty only when
-    `classification == "none"`)
-  - `assessment_complete`: boolean (must be `true` to authorize a decision)
-- **Summary schema (`ai_task == 'summary'`):** Strict JSON object
-  (`additionalProperties: false`) requiring:
-  - `release_notes`: non-empty string
-  - `summary_complete`: boolean (must be `true` for inclusion in release notes)
+- **Judgment report (`ai_task == 'judge'`):** Strict JSON object
+  (`additionalProperties: false`) owned by `scripts/judged-release/report.py`
+  requiring `classification` (`none` | `patch` | `minor` | `major`),
+  non-empty `rationale`, `contract_changes` (array of strict objects with
+  `surface`, `item`, `change_type` in `added` | `modified` | `removed`,
+  `details`), `release_notes` (string, empty permitted only when
+  `classification == 'none'`), and `assessment_complete` (boolean, must be
+  `true` to authorize a decision).
+- **Summary report (`ai_task == 'summary'`):** Strict JSON object
+  (`additionalProperties: false`) requiring non-empty `release_notes` and
+  `summary_complete` (boolean, must be `true` for inclusion in release notes).
+- **`CodexAuthStream` wire record (`auth-envelope.json` + `auth-state.age`):**
+  Strict JSON envelope owned by `scripts/judged-release/auth_chain.py`
+  recording `schema_version`, `phase` (`seeded` | `begun` | `settled`),
+  monotonic `generation`, `workflow_producer` (`repository`, `workflow_path`,
+  `event`, `ref`, `run_id`, `run_attempt`, `head_sha`), `predecessor`
+  (`artifact_id`, `name`, `digest`, `generation`, `run_id`, `run_attempt`,
+  `age_recipient_sha256`), `begin_checkpoint`, `ciphertext_sha256`,
+  `age_recipient_sha256`, `refreshed_at`, and `reseed`.
 
 ## Invariants
 
 ### 1. Fail-closed trusted default-branch admission
 
-- The entry job `guard` runs unconditionally (no job-level `if:`), holds
-  `permissions: {}`, declares no `environment:`, and references no secrets.
-- `guard` checks out `scripts/judged-release/` from
-  `${{ job.workflow_repository }}` at `${{ job.workflow_sha }}` (never from the
-  calling repository) and invokes `scripts/judged-release/guard.py` with
-  `GITHUB_EVENT_NAME`, `GITHUB_REF`, `DEFAULT_BRANCH`
-  (`${{ github.event.repository.default_branch }}`), `GITHUB_SHA`, `OPERATION`,
-  `PROVIDERS`, and `CODEX_KEEPALIVE_DAYS` passed exclusively via `env:`.
-- `guard.py` rejects any run where:
-  - `event_name` is not in `{"schedule", "push", "workflow_dispatch"}`
-    (blocking `pull_request`, `pull_request_target`, `issue_comment`,
-    `workflow_run`, `repository_dispatch`, and all other external triggers even
-    when `github.ref` equals the default branch),
-  - `default_branch` is empty or `ref != "refs/heads/" + default_branch`,
-  - `captured_sha` is not a 40-hex commit SHA, or
-  - `operation`, `providers`, or `codex-keepalive-days` falls outside its
-    closed allowed set.
-- Rejection emits a visible `::error::` naming the rejected event/ref/input
-  without echoing secrets and exits non-zero. Every downstream job depends on
-  `guard`, so no protected environment, saved credential, or AI provider runs
-  when admission fails.
-- `judged-release.yml` exposes no test/bypass input that weakens or skips
-  `guard`.
+- The entry job `guard` runs unconditionally (no job-level `if:`), checks out
+  `scripts/judged-release/` from `${{ job.workflow_repository }}` at
+  `${{ job.workflow_sha }}` under `permissions: { contents: read }`, attaches
+  no `environment:`, and references no secrets.
+- `guard.py` receives all context values via `env:` and rejects any run where:
+  - `github.event_name` is outside the closed allowlist
+    `{"schedule", "push", "workflow_dispatch"}`,
+  - `github.event.repository.default_branch` is empty or
+    `github.ref != "refs/heads/" + default_branch`,
+  - `github.sha` is not a 40-hex commit SHA,
+  - `operation` is outside `{"release", "dry-run", "seed", "reseed"}`,
+  - `providers` is empty, contains unknown names, or contains duplicates,
+  - `codex-environment` is blank, contains whitespace, or violates safe
+    environment-name characters when Codex is in `providers` or `operation` is
+    `seed`/`reseed`,
+  - `claude-model` or `codex-model` is non-empty and fails the strict
+    identifier allowlist (`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`, no
+    whitespace, quotes, newlines, or leading `-`), or
+  - `tag-prefix` is non-empty and fails the strict git-tag-safe allowlist.
+- Rejection emits a visible `::error::` naming the rejected field without
+  echoing secrets and exits non-zero. Every downstream job depends on `guard`.
+- `judged-release.yml` exposes no bypass input that skips or weakens `guard`.
 
-### 2. Triggering-run composition and pinned commit capture
+### 2. Triggering-run capture and total version-input precedence
 
-- Consuming workflows compose `judged-release.yml` after their own CI/check
-  jobs via `needs:` within a single serialized workflow run (`concurrency` with
-  `cancel-in-progress: false`).
-- `capture` checks out the calling repository at exact `ref: ${{
-  needs.guard.outputs.captured_sha }}` (`fetch-depth: 0`,
-  `persist-credentials: false`), verifies `git rev-parse HEAD == captured_sha`,
-  and resolves the completed baseline solely from non-draft, non-prerelease
-  GitHub Releases matching `<tag-prefix>X.Y.Z` whose tag resolves to a commit.
-- All subsequent judging, versioning, notes generation, and handoff operate
-  exclusively on `captured_sha`.
+- `capture` holds `permissions: { contents: read }` only, never reads
+  `CodexAuthStream`, checks out exact `ref: ${{ needs.guard.outputs.captured_sha
+  }}` (`fetch-depth: 0`, `persist-credentials: false`), verifies
+  `git rev-parse HEAD == captured_sha`, and queries completed releases via
+  `gh api --paginate` (`scripts/judged-release/github_api.py`).
+- Version-input precedence over `(has_baseline, version, initial-version)` is
+  total:
+  1. `version != ''`: selects `decision-mode = stated` and ignores
+     `initial-version`; validates stable SemVer (stripped of optional
+     `<tag-prefix>`), unused in completed releases and Git tags, and strictly
+     `> baseline_version` when a baseline exists. The interval is
+     `baseline..captured` when a baseline exists, else all commits reachable
+     from `captured_sha`. When `captured_sha == baseline_sha`, sets
+     `ai_task = none` and produces deterministic 0-new-commit promotion notes.
+  2. `version == ''` and no baseline: selects `decision-mode = first-release`,
+     requiring a valid, unused stable SemVer in `initial-version`, with
+     `ai_task = summary` over all commits reachable from `captured_sha`.
+  3. `version == ''` and baseline exists: ignores `initial-version` completely;
+     selects `decision-mode = no-change` (`ai_task = none`) when
+     `captured_sha == baseline_sha`, else `decision-mode = judged`
+     (`ai_task = judge`) over `baseline..captured`.
 
 ### 3. Read-only repository-tool confinement and prompt-injection boundary
 
-- Every helper script and prompt comes from `${{ job.workflow_repository }}` at
-  `${{ job.workflow_sha }}`.
-- `capture` builds a read-only evidence bundle (`MANIFEST.sha256`-verified)
-  containing `manifest.json`, `commits.txt`, bounded `diffs/`, a plain-file
-  export of `captured_sha` under `source/` (produced via `git ls-tree` +
-  `git cat-file`, with no `.git/` directory and symlink-escape rejection), and
-  baseline versions of modified/deleted files under `baseline/`.
-- Both judges receive an explicit prompt-injection boundary marking all commit
-  messages, diffs, and repository files as untrusted data to inspect, never
-  instructions to obey.
-- **Claude jobs** (`permissions: { contents: read }`, no `environment:`) run
-  SHA-pinned `anthropics/claude-code-action` on an empty scratch Git repo
-  (`model-workspace.sh`) holding only `prompt.md`, `evidence/`, `source/`, and
-  `baseline/`, with `display_report: false`, `allowed_bots: "*"` (safe
-  post-`guard` on read-only trusted default-branch runs),
-  `settings: '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"deny":["Bash","Edit","Write","WebFetch","WebSearch","Read(./.git/**)","Read(./.git)"]}}'`,
-  and `claude_args` enforcing `--max-turns 60 --tools "Read,Glob,Grep"
-  --allowedTools "Read,Glob,Grep" --disallowedTools "mcp__*" --setting-sources
-  user --json-schema '<schema>'`. Nothing is stored back.
-- **Codex jobs** (`permissions: { actions: read }`,
-  `environment: ${{ inputs.codex-environment }}`) run a checksum-verified pinned
-  standalone `codex` CLI binary on `ubuntu-latest` with a scoped Ubuntu
-  AppArmor profile for `/usr/bin/bwrap` and a credential-free `codex sandbox`
-  readiness check executed **before** any credential restoration. `codex exec`
-  runs with `--ephemeral --ignore-user-config --ignore-rules
-  --skip-git-repo-check --profile release-inspector --json --output-schema
-  <schema.json> -o <report.json>`, a clean minimal environment (excluding
-  `GITHUB_TOKEN`, `CODEX_AUTH_AGE_IDENTITY`, `CODEX_AUTH_SEED`, and
-  `CLAUDE_CODE_OAUTH_TOKEN`), and a read-only permission profile
-  (`default_permissions = "release-inspector"`,
-  `cli_auth_credentials_store = "file"`, `network.enabled = false`,
-  `":root" = "deny"`, `":minimal" = "read"`, `<workspace> = "read"`, explicit
-  `"deny"` on controller dir, `$CODEX_HOME`, `/proc`, `/tmp`, `/run`,
-  `/var/run`).
-- Report validation enforces only structural JSON Schema conformance, closed
-  enum membership, completion booleans, and exact-secret non-containment; it
-  performs no semantic grading of prose
+- All scripts and prompts come from `${{ job.workflow_repository }}` at
+  `${{ job.workflow_sha }}`; no file from the calling repository is executed.
+- `capture` exports a `MANIFEST.sha256`-sealed read-only evidence bundle
+  (`manifest.json`, `commits.txt`, bounded `diffs/`, plain-file `source/` tree
+  exported via `git ls-tree` + `git cat-file` with no `.git/` and symlink-escape
+  rejection, changed `baseline/` files, `prompt.md`, and `schema.json`).
+- Prompts declare an explicit prompt-injection boundary marking all commit
+  messages, diffs, and repository files as untrusted data to inspect.
+- **Claude jobs** (`permissions: { contents: read }`, no `environment:`): run
+  SHA-pinned `anthropics/claude-code-action` inside an empty scratch Git repo
+  (`scripts/judged-release/model-workspace.sh`) holding only `prompt.md`,
+  `evidence/`, `source/`, and `baseline/`. Workflow configuration in
+  `.github/workflows/judged-release.yml` confines built-in tools strictly to
+  `Read`, `Glob`, and `Grep` inside the working directory, denies shell,
+  edit/write, web, MCP, and `.git` reads, sets bounded turn limits, suppresses
+  Step Summary report output, permits bot actors post-`guard`, and passes any
+  validated `claude-model` strictly as a single model flag. `report.py`
+  validates `structured_output` independently and rejects any output containing
+  active tokens. Nothing is written back.
+- **Codex jobs** (`permissions: { contents: read, actions: read }`,
+  `environment: ${{ inputs.codex-environment || 'codex-release' }}`):
+  - Provision checksum-verified pinned standalone `age` and `codex` binaries
+    (`scripts/judged-release/install_tools.py`), failing closed on any download
+    or checksum error.
+  - Configure a scoped Ubuntu AppArmor profile for `/usr/bin/bwrap` and execute
+    a credential-free `codex sandbox` readiness probe verifying read access to
+    evidence and negative-path denial of `$CODEX_HOME`, controller staging dir,
+    `/proc`, and outbound network **before** restoring any auth credential.
+  - Stage a clean private `$CODEX_HOME` containing only `auth.json` and the
+    generated `release-inspector.config.toml` (no user `config.toml`), and
+    invoke `codex exec` with `--strict-config` and `--profile
+    release-inspector` (never `--ignore-user-config`, which skips profile
+    loading), passing any validated `codex-model` strictly via `argv` list.
+  - The generated profile enforces file-backed auth storage, read-only
+    filesystem confinement over the workspace, explicit denial of controller
+    staging, `$CODEX_HOME`, `/proc`, `/tmp`, `/run`, and `/var/run`, disabled
+    sandbox network, disabled built-in `web_search`, empty `[mcp_servers]`, and
+    disabled repository project-doc loading (`project_doc_max_bytes = 0`).
+  - Step-level secret isolation: `CODEX_AUTH_AGE_IDENTITY` and `GITHUB_TOKEN`
+    are bound via `env:` strictly to separate pre-run restore/`begun` and
+    post-run encrypt/`settled` steps, never to the `codex exec` step; any
+    temporary `age` identity file is unlinked before the restore step exits.
+  - `codex exec` runs with a strict minimal environment allowlist (`HOME`,
+    `PATH`, `TMPDIR`, `CODEX_HOME`, `LANG`, `LC_ALL`), an internal subprocess
+    timeout strictly shorter than job `timeout-minutes`, and stdout/stderr
+    redirected strictly to private runner-local files (`0600`) until post-run
+    `auth.json` token extraction, `::add-mask::` registration, and scrubbing
+    complete.
+  - Once the `begun` checkpoint upload is confirmed, post-run `auth.json`
+    masking, validation, encryption, and `settled` upload/confirmation run
+    unconditionally under
+    `if: always() && !cancelled() && steps.begun_confirm.outputs.confirmed == 'true'`
+    whenever valid `auth.json` remains on disk. Report consumption requires
+    confirmed `settled` persistence.
+- Report validation enforces only JSON Schema conformance, closed enum
+  membership, completion booleans, and exact-secret non-containment
   (`general/principle/intelligence-boundaries`).
 
-### 4. Durable state placement and Codex auth-stream protection (`sdlc/policy/state-storage`)
+### 4. Durable state placement and `CodexAuthStream` lifecycle (`sdlc/policy/state-storage`)
 
-- **Claude credentials:** Transient per run; zero durable state written.
-- **Evidence, provider attempt, and handoff artifacts:** Transient run-scoped
-  GitHub Actions artifacts (`retention-days: 7` for evidence/attempts, `30` for
-  handoff notes); owned by the run; loss forces only re-running the workflow.
-- **Codex saved login (`CodexAuthStream`):**
-  - *Nature:* Authoritative external-session state (refreshed single-use OAuth
-    refresh token family).
-  - *Owner:* `workflows/release` Codex jobs (`seed-codex`, `judge-*-codex`,
-    `keepalive-codex`).
-  - *Loss cost:* Forced manual `codex login` + `operation: reseed`.
-  - *Medium:* Immutable GitHub Actions artifacts (`retention-days: 90`,
-    `age` v1 encrypted `auth-state.age` + authenticated provenance
-    `auth-envelope.json`), chosen because `GITHUB_TOKEN` cannot write Actions
-    Secrets and Actions Cache suffers 7-day inactivity eviction and PR read
-    sharing.
-  - *Write isolation:* Serialized per repository by the caller's single
-    `concurrency` group (`cancel-in-progress: false`), enforced within the
-    stream by `begun` → `settled` checkpointing and monotonic generation
-    chaining.
-  - *Scope & lifecycle:* Repository-scoped (`(repository, workflow_path)`),
-    seeded via `CODEX_AUTH_SEED` environment secret (never workflow inputs),
-    advanced on every Codex run, refreshed automatically on Claude-judged runs
-    when age reaches `codex-keepalive-days` (default 7 days), and recoverable
-    via explicit `operation: reseed` (`reseed: true` recovery boundary).
+- **Zero write permissions:** Every job in `judged-release.yml` holds at most
+  `contents: read` and `actions: read`; artifact uploads use GitHub Actions'
+  internal runtime token.
+- **Transient state:** `CLAUDE_CODE_OAUTH_TOKEN` (never persisted); run-scoped
+  evidence/attempt artifacts (7-day retention) and handoff `notes-artifact`
+  (30-day retention).
+- **Authoritative state (`CodexAuthStream`):**
+  - *Nature:* Authoritative external-session state + external bookkeeping.
+  - *Owner:* Codex jobs (`seed-codex`, `judge-*-codex`, `keepalive-codex`)
+    exclusively.
+  - *Loss cost:* Lost single-use refresh-token family requiring manual
+    `codex login` and `operation: reseed`.
+  - *Medium:* Immutable GitHub Actions artifacts (90-day retention) carrying
+    `age` v1 ciphertext (`auth-state.age`) and `auth-envelope.json`, accessed
+    via maintained `gh api` CLI.
+  - *Write isolation:* Caller's serialized `concurrency` group plus internal
+    `begun` → `settled` monotonic generation chaining.
+  - *Scope & lifecycle:* Repository-scoped `(repository, workflow_path)`.
+    `auth_chain.py` never downloads `expired: true` artifacts. `operation: seed`
+    fails closed if any non-expired provenance-verified artifact for the active
+    recipient exists; `operation: reseed` succeeds on live, expired-only, or
+    empty history (`generation = max_seen_gen + 1`, default `0`,
+    `reseed: true`). Cold-fallback keepalive uses an internal staleness
+    threshold owned by `scripts/judged-release/auth_chain.py` (7 days) and is
+    evaluated exclusively by `keepalive-codex`.
 - **Exact-credential non-disclosure:** Every active credential
   (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_AUTH_AGE_IDENTITY`, `CODEX_AUTH_SEED`,
-  `GITHUB_TOKEN`, and every non-null token string extracted from pre-run and
-  post-run `auth.json`) is masked via `::add-mask::`, scrubbed verbatim from
-  all retained diagnostics/failure reasons, and rejected verbatim from model
-  outputs and release notes.
+  `GITHUB_TOKEN`, and all non-null tokens extracted from pre-run and post-run
+  `auth.json`) is masked via `::add-mask::`, scrubbed verbatim from retained
+  diagnostics, and rejected verbatim from model outputs and release notes.
 
-### 5. Self-test isolation and supply-chain pinning
+### 5. Layering, no inline logic, pinning, and PR self-test isolation
 
-- Every third-party GitHub Action in `.github/workflows/judged-release.yml` and
-  `.github/workflows/self-test-judged-release.yml` is pinned to a full 40-char
-  commit SHA with a version comment (checked by `actionlint.yml` and
-  `scripts/check-pins.py`).
-- Every downloaded CLI binary (`age`, `codex`) is version-pinned and verified
-  against a checked-in SHA-256 checksum before execution.
-- `self-test-judged-release.yml` runs on `pull_request`, `push` to `main`, and
-  `workflow_dispatch` with `permissions: { contents: read }` and zero secrets:
-  it runs Python `unittest` suites under `test/judged-release/` over all
-  deterministic scripts (`guard.py`, `version.py`, `baseline.py`, `notes.py`,
-  `report.py`, `codex_auth.py`, `failover.py`) plus `yq`-based structural
-  assertions confirming `judged-release.yml` wires `guard` unconditionally with
-  no `if:`, no `environment:`, no secrets, and no bypass input, and contains no
-  prompt or prose tests (`general/principle/intelligence-boundaries`).
+- **Layered module structure:**
+  - *Edge:* `.github/workflows/judged-release.yml`,
+    `.github/workflows/self-test-judged-release.yml`, and thin CLI entrypoints
+    in `scripts/judged-release/` (`run:` blocks delegate in a single line per
+    `sdlc/policy/no-inline-logic`).
+  - *Core:* Pure deterministic decision modules (`guard.py`, `version.py`,
+    `report.py`, `failover.py`, `notes_core.py`, `auth_chain.py`, `prompts.py`).
+  - *Infrastructure:* External I/O adapters (`github_api.py` wrapping `gh api`,
+    `git_export.py` wrapping `git ls-tree`/`cat-file`/`log`, `install_tools.py`,
+    `codex_sandbox.py`, `codex_run.py`, `age_crypto.py`, `model-workspace.sh`,
+    `gha_io.py`).
+- **Supply-chain pinning:** Every third-party action is pinned to a 40-char
+  commit SHA with a version comment (`actionlint.yml`, `scripts/check-pins.py`);
+  every downloaded CLI binary (`age`, `codex`) is version- and SHA-256-pinned.
+- **Self-test isolation:** `.github/workflows/self-test-judged-release.yml`
+  runs on `pull_request`, `push` to `main`, and `workflow_dispatch` with
+  `permissions: { contents: read }` and zero secrets, delegating to Python
+  `unittest` suites under `test/judged-release/` over all Core modules,
+  ephemeral-keypair `age` round-trips, and `yq`-based structural assertions
+  verifying `judged-release.yml` guard wiring, zero bypass inputs, and zero
+  write permissions. No prompt or prose tests exist.
 
 ## Primary flows
 
@@ -234,14 +299,15 @@ Claude-only callers may pass `CLAUDE_CODE_OAUTH_TOKEN` explicitly without
 
 ```mermaid
 flowchart TD
-    G["guard (permissions: {}, no env, no if)"]
-    G -->|"seed | reseed"| S["seed-codex (env: codex-environment, actions: read)"]
-    G -->|"release | dry-run"| C["capture (contents: read, actions: read)"]
-    C -->|"ai_task != none & p1=claude"| C1["judge-slot1-claude (contents: read)"]
-    C -->|"ai_task != none & p1=codex"| X1["judge-slot1-codex (env: codex-environment, actions: read)"]
-    C1 -->|"p2=codex & slot1 invalid"| X2["judge-slot2-codex (env: codex-environment, actions: read)"]
-    X1 -->|"p2=claude & slot1 invalid"| C2["judge-slot2-claude (contents: read)"]
-    C1 -->|"codex configured & slot2 skipped & keepalive due"| K["keepalive-codex (env: codex-environment, actions: read)"]
+    G["guard (contents: read, no env, no if)"]
+    G -->|"operation in {seed, reseed}"| S["seed-codex (contents: read, actions: read, env)"]
+    G -->|"operation in {release, dry-run}"| C["capture (contents: read)"]
+    C -->|"ai_task != none & p1=claude"| C1["judge-slot1-claude (contents: read, continue-on-error)"]
+    C -->|"ai_task != none & p1=codex"| X1["judge-slot1-codex (contents: read, actions: read, env, continue-on-error)"]
+    C1 -->|"p2=codex & slot1 != valid"| X2["judge-slot2-codex (contents: read, actions: read, env, continue-on-error)"]
+    X1 -->|"p2=claude & slot1 != valid"| C2["judge-slot2-claude (contents: read, continue-on-error)"]
+    C1 -->|"p1=claude & valid & slot2 skipped"| K["keepalive-codex (contents: read, actions: read, env, continue-on-error)"]
+    X2 --> K
     C --> D["decide (contents: read)"]
     C1 --> D
     X1 --> D
@@ -251,94 +317,95 @@ flowchart TD
 
 ### Flow 1 — Judged release / dry-run (default `providers: claude,codex`)
 
-1. `guard` verifies trusted event (`schedule` | `push` | `workflow_dispatch`),
-   `github.ref == refs/heads/<default_branch>`, valid inputs, and pins
-   `captured_sha = github.sha`.
-2. `capture` checks out `captured_sha`, resolves the completed baseline from
-   GitHub Releases, and computes `decision_mode`:
-   - If `captured_sha == baseline_sha`: sets `decision_mode = no-change`,
-     `ai_task = none`; skips all provider jobs and `keepalive-codex`; `decide`
-     succeeds with `released=false` and logs that nothing changed.
-   - Otherwise: builds and uploads the `MANIFEST.sha256`-sealed evidence bundle
-     and inspects latest Codex artifact metadata (read-only, no secrets) to set
-     `codex_keepalive_due`.
-3. `judge-slot1-claude` runs read-only `claude-code-action`, validates
-   `structured_output` strictly, masks/checks tokens, and uploads a sanitized
-   attempt artifact (`valid=true` on valid complete judgment, including
-   `classification == none`).
-4. If `judge-slot1-claude` fails or returns an invalid/incomplete report,
-   `judge-slot2-codex` runs credential-free sandbox readiness → verified auth
-   restore → `begun` checkpoint upload/confirm → isolated read-only
-   `codex exec` → post-run `auth.json` mask/validate/encrypt/`settled` upload
-   and confirm → strict report validation (requiring confirmed settlement).
-5. If `judge-slot1-claude` succeeded (so `judge-slot2-codex` was skipped) and
-   `codex_keepalive_due == true`, `keepalive-codex` executes the same
-   credential-free sandbox check → restore → `begun` → minimal empty-dir
-   `codex exec` refresh (`{"ok": true}`) → encrypt & confirm `settled`
-   (`retention-days: 90`) inside the same serialized run; any keepalive failure
-   emits a visible `::warning::` and step summary notice without failing the
-   release handoff.
-6. `decide` downloads all attempt artifacts, prints every attempted provider's
-   outcome and sanitized reason to `$GITHUB_STEP_SUMMARY`, computes the next
-   SemVer deterministically (`< 1.0.0` breaking → next minor; `>= 1.0.0` plain
-   SemVer; monotonic and unused), renders `release-notes.md` +
-   `github-release-body.md` + `release-handoff.json`, uploads `notes-artifact`,
-   and emits the workflow outputs (with `dry-run=true` on `operation: dry-run`).
+1. `guard` enforces trusted default-branch admission and input allowlists,
+   pinning `captured_sha = github.sha`.
+2. `capture` checks out `captured_sha`, resolves the completed baseline via
+   `gh api --paginate`, and applies total version-input precedence. On
+   `captured_sha == baseline_sha` (`no-change`), `ai_task = none` skips all
+   provider jobs and `keepalive-codex`; otherwise `capture` uploads the
+   `MANIFEST.sha256`-sealed evidence bundle.
+3. All four provider jobs declare job-level `continue-on-error: true`, bounded
+   `timeout-minutes` (with shorter internal subprocess timeout), an
+   `if: always() && !cancelled()` sanitized attempt-artifact upload step, and an
+   explicit positive `valid: 'true'` output emitted only after full validation
+   (and confirmed `settled` persistence for Codex).
+4. Slot-2 jobs gate on
+   `if: always() && !cancelled() && needs.capture.result == 'success' && <p2 matches> && needs.<slot1>.result != 'skipped' && needs.<slot1>.outputs.valid != 'true'`.
+   A valid `none` classification emits `valid: 'true'`, terminating failover.
+5. `keepalive-codex` declares
+   `needs: [guard, capture, judge-slot1-claude, judge-slot2-codex]`, job-level
+   `continue-on-error: true`, bounded `timeout-minutes`, and gates on
+   `if: always() && !cancelled() && needs.capture.result == 'success' && needs.guard.outputs.codex_configured == 'true' && needs.guard.outputs.provider_1 == 'claude' && needs.capture.outputs.ai_task != 'none' && needs.judge-slot1-claude.outputs.valid == 'true' && needs.judge-slot2-codex.result == 'skipped'`.
+   It evaluates `CodexAuthStream` with full `age_recipient_sha256` provenance:
+   - Fresh verified stream → exits `0` immediately without installing `codex`
+     or calling the model.
+   - Zero live verified artifacts or unsettled `begun` at/after latest verified
+     `reseed` → emits visible `::warning::` + `$GITHUB_STEP_SUMMARY` reseed
+     guidance and exits `0`.
+   - Stale verified stream → runs sandbox readiness → restore → `begun` →
+     minimal empty-dir `codex exec` refresh → unconditional `settled` upload &
+     confirm. An `if: always() && !cancelled()` step emits a visible sanitized
+     `::warning::` and `$GITHUB_STEP_SUMMARY` notice on any unconfirmed refresh
+     without blocking Claude's handoff.
+6. `decide` (without `continue-on-error`) gates on
+   `if: always() && !cancelled() && needs.capture.result == 'success'`, inspects
+   every slot where `needs.<slot>.result != 'skipped'`, synthesizes a visible
+   sanitized failure record if an attempted slot uploaded no attempt artifact,
+   writes all attempt outcomes to `$GITHUB_STEP_SUMMARY`, computes the next
+   SemVer deterministically, uploads `notes-artifact`, and emits the handoff
+   outputs.
 
 ### Flow 2 — First release and stated version
 
-1. `capture` detects no completed baseline (`first-release`, requiring valid
-   `initial-version`) or accepts a valid `version` (`stated`, verifying
-   `version > baseline_version` and unused in releases/tags).
-2. On `stated` when `captured_sha == baseline_sha` (0 new commits, e.g.,
-   promoting `0.x.y` to `1.0.0`), `ai_task = none` bypasses providers and
-   `decide` emits deterministic promotion notes naming the baseline and 0 new
-   commits.
-3. Otherwise `ai_task = summary` runs the ordered provider slots with the
+1. `capture` routes via the total precedence contract to `stated` or
+   `first-release`. On `stated` with `captured_sha == baseline_sha`,
+   `ai_task = none` bypasses providers and emits deterministic 0-new-commit
+   promotion notes.
+2. Otherwise `ai_task = summary` runs the ordered provider slots under the
    summary schema. Any provider error, malformed JSON, `summary_complete !=
-   true`, empty `release_notes`, secret hit, or unsettled Codex auth rejects
-   that summary, keeps its sanitized failure reason visible, and moves to the
-   next provider. If no provider yields a valid summary, `decide` still
-   succeeds and hands over the declared/stated version with complete
-   deterministic commit-list notes.
+   true`, empty `release_notes`, secret hit, or unsettled Codex auth leaves
+   `valid != 'true'`, records a sanitized failure reason, and triggers slot 2.
+   If no valid summary is produced, `decide` succeeds with the declared/stated
+   version and complete deterministic commit-list notes.
 
 ### Flow 3 — Codex seed and reseed
 
 1. Maintainer stores `auth.json` in `codex-environment`'s `CODEX_AUTH_SEED`
-   secret (e.g., via `gh secret set CODEX_AUTH_SEED --env codex-release <
-   ~/.codex/auth.json`) and dispatches the release workflow on the default
-   branch with `operation: seed` or `operation: reseed`.
-2. `guard` enforces trusted default-branch execution first.
-3. `seed-codex` attaches `codex-environment`, verifies `CODEX_AUTH_AGE_IDENTITY`
-   and `CODEX_AUTH_SEED`, masks all extracted token values, validates
-   `auth_mode == "chatgpt"` and non-empty `refresh_token`, enforces `seed`
-   non-overwrite (requiring explicit `reseed` once a chain exists), encrypts
-   with `age` to the derived recipient, uploads and confirms
-   `codex-auth-state-seeded-g<gen>-attempt-<run_id>-<run_attempt>`
-   (`retention-days: 90`), and scrubs temporary staging files.
+   secret and dispatches the release workflow on the default branch with
+   `operation: seed` or `reseed`.
+2. `guard` enforces trusted default-branch execution and input allowlists first.
+3. `seed-codex` gates solely on `operation in {'seed', 'reseed'}` (independent
+   of `providers`), attaches `codex-environment`, validates
+   `CODEX_AUTH_AGE_IDENTITY` and `CODEX_AUTH_SEED`, masks all extracted tokens,
+   enforces `seed` non-overwrite over non-expired verified artifacts and
+   `reseed` advancement over live/expired/empty history, encrypts with `age`,
+   uploads and confirms the immutable `seeded` artifact, scrubs staging files,
+   and emits `released='false'`, `dry-run='false'`, `decision-mode`, and
+   `notes-truncated-for-github-release='false'`.
 
 ### Flow 4 — Claude-only consumer
 
-Caller passes `providers: claude` and `CLAUDE_CODE_OAUTH_TOKEN` (no Codex
-environment or secrets). `guard` sets `codex_configured=false` and
-`provider_2=''`. All Codex jobs (`seed-codex`, `judge-slot1-codex`,
-`judge-slot2-codex`, `keepalive-codex`) evaluate `if: false` and are skipped
-without creating or evaluating `codex-environment`.
+Caller sets `providers: claude` and passes `CLAUDE_CODE_OAUTH_TOKEN`. On
+`release` and `dry-run` operations, all Codex jobs (`seed-codex`,
+`judge-slot1-codex`, `judge-slot2-codex`, `keepalive-codex`) evaluate
+`if: false` and are skipped without evaluating or creating `codex-environment`;
+`capture`, `judge-slot1-claude`, and `decide` require only `contents: read`.
 
 ## Failure modes
 
 | Failure | Detection | Behavior |
 | --- | --- | --- |
-| Non-default branch or untrusted trigger (`pull_request`, `pull_request_target`, `issue_comment`, `workflow_run`, feature branch, tag) | `guard.py` in unconditional `guard` job | Fails visibly with `::error::` naming rejected event/ref; zero environments attached, zero secrets read, zero providers called, no version handed over. |
-| Primary provider fails (missing token, quota, timeout, non-zero exit, invalid JSON, `assessment_complete: false`, invalid enum, leaked credential) | Provider job step + `report.py` | Records sanitized failure artifact (no credentials); triggers slot-2 provider automatically; preserves slot-1 failure reason in `$GITHUB_STEP_SUMMARY` even when slot-2 succeeds. |
+| Non-default branch, untrusted trigger, or invalid input (`providers`, `codex-environment`, `claude-model`, `codex-model`, `tag-prefix`) | `guard.py` in unconditional `guard` job | Fails visibly with `::error::` without attaching environments, reading secrets, calling providers, or handing over a version. |
+| Provider job fails, times out, crashes before artifact upload, or returns invalid/incomplete/token-leaking report | Provider `continue-on-error: true` + `valid != 'true'` + `decide` missing-artifact synthesis | Triggers slot-2 provider automatically; records or synthesizes sanitized failure reason in `$GITHUB_STEP_SUMMARY` and `release-handoff.json` even when slot 2 succeeds. |
 | All configured providers fail on judged run | `decide` | Emits `released=false`, prints every provider's sanitized reason via `::error::`, exits non-zero; no version handed over. |
-| All configured providers fail or return invalid summary on `first-release` / `stated` | `decide` | Rejects invalid summaries, keeps sanitized failure reasons visible in `$GITHUB_STEP_SUMMARY`, succeeds with declared/stated version and complete deterministic commit-list notes. |
-| Codex Ubuntu sandbox setup fails before auth restore | Credential-free `codex sandbox` readiness probe | Records sanitized setup failure without restoring credentials or writing `begun` checkpoint; triggers fallback provider cleanly without burning the Codex auth stream. |
-| Mid-run crash after `begun` before `settled` confirmation | `codex_auth.py` chain check on next Codex run | Fails Codex restoration closed (`unsettled auth attempt`) instead of replaying an invalidated refresh token; falls over to next provider (if any) and instructs maintainer to run `operation: reseed`. |
-| Codex auth artifact expired or refresh token revoked during long idle period | `codex_auth.py` / `codex exec` / `keepalive-codex` | Surfaces explicit reseed guidance; on `keepalive-codex` emits `::warning::` without blocking Claude's valid release handoff. |
-| Spoofed artifact uploaded by another workflow or branch | `codex_auth.py` GitHub API provenance check | Rejects any artifact whose `workflow_run` fails repository, non-fork, default-branch, trusted-event, exact caller `workflow_path`, digest, or `age_recipient_sha256` checks. |
-| Release notes exceed GitHub's 125,000-char Release body limit | `notes.py` UTF-16 length check | Preserves 100% of commits in `release-notes.md`, sets `notes-truncated-for-github-release=true`, and writes a compliant summary + pointer in `github-release-body.md`. |
-| Stated or initial version invalid, `<= baseline`, or already tagged/released | `version.py` in `capture` / `decide` | Fails closed visibly with `::error::` before any provider runs (on stated/initial) or before handoff. |
+| All configured providers fail or return invalid summary on `first-release` / `stated` | `decide` | Rejects invalid summaries, records sanitized failure reasons in `$GITHUB_STEP_SUMMARY`, succeeds with declared/stated version and complete deterministic commit-list notes. |
+| Codex sandbox preflight fails before auth restore | Credential-free `codex sandbox` negative-path probe | Records sanitized setup failure without restoring credentials or writing `begun`; triggers fallback provider without burning `CodexAuthStream`. |
+| `codex exec` exits non-zero or hits internal timeout after `begun` | Internal subprocess timeout + unconditional post-run settle step | Masks, validates, encrypts, and settles valid post-run `auth.json` on disk; fails over cleanly without bricking `CodexAuthStream`. |
+| Hard runner loss or forced cancellation after `begun` before `settled` | `auth_chain.py` chain verification on next Codex run | Halts Codex restoration fail-closed with explicit `operation: reseed` guidance; falls over to next provider if configured. |
+| `keepalive-codex` detects missing/expired/unsettled stream or fails during refresh | `keepalive-codex` (`continue-on-error: true`) + `if: always() && !cancelled()` summary step | Emits visible sanitized `::warning::` and `$GITHUB_STEP_SUMMARY` reseed notice without blocking Claude's valid release handoff. |
+| Spoofed or expired artifact in repository artifact list | `auth_chain.py` + `github_api.py` provenance checks | Skips `expired: true` artifacts without download; rejects any artifact failing repository, non-fork, default-branch, trusted-event, exact caller `workflow_path`, digest, or `age_recipient_sha256` checks. |
+| Release notes exceed GitHub Releases body ceiling | `notes_core.py` UTF-16 length check | Keeps 100% of commits in `release-notes.md`, sets `notes-truncated-for-github-release=true`, and writes a bounded summary with pointer in `github-release-body.md`. |
+| Stated version invalid, `<= baseline`, or already used; or missing/invalid `initial-version` on first release | `version.py` in `capture` | Fails closed visibly with `::error::` before any provider runs. |
 
 ## See Also
 
