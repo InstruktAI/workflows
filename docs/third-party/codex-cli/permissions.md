@@ -1,5 +1,5 @@
 ---
-description: OpenAI Codex CLI sandbox modes, non-interactive config isolation flags, fine-grained permission profiles, and Linux Bubblewrap/AppArmor prerequisites.
+description: OpenAI Codex CLI sandbox modes, non-interactive config isolation flags, fine-grained permission profiles, and Linux Bubblewrap/seccomp mechanics.
 ---
 
 # Codex CLI permissions and sandboxing
@@ -11,61 +11,68 @@ authentication and model API calls performed by the Codex process itself.
 
 ## Non-interactive isolation flags
 
-Verified against `codex-cli 0.172.0` (`codex exec --help` and
-`codex sandbox --help`):
+Verified against `codex-cli 0.172.0` (`codex exec --help`,
+`codex sandbox --help`, and direct CLI execution):
 
-- `-s` / `--sandbox <MODE>`: selects the standard sandbox mode (`read-only`,
+- `-s` / `--sandbox <MODE>`: selects the legacy sandbox mode (`read-only`,
   `workspace-write`, `danger-full-access`). `codex exec` defaults to
   `read-only`, which permits file inspection while denying writes and network
   access.
 - `--ephemeral`: runs without persisting session transcript files to disk.
-- `--ignore-user-config`: skips `$CODEX_HOME/config.toml` while still reading
-  authentication from `$CODEX_HOME/auth.json`.
+- `--ignore-user-config`: skips user configuration loading under `$CODEX_HOME`,
+  including **both** `$CODEX_HOME/config.toml` and named profile files
+  (`$CODEX_HOME/<NAME>.config.toml`) requested via `--profile`, while still
+  reading authentication from `$CODEX_HOME/auth.json`. Combining
+  `--ignore-user-config` with `--profile` silently bypasses the profile file.
 - `--ignore-rules`: skips user and project execpolicy `.rules` files.
-- `--strict-config`: fails on unrecognized keys in loaded TOML config.
+- `--strict-config`: fails immediately on unrecognized keys in loaded TOML
+  configuration.
 - `--skip-git-repo-check`: permits execution in a plain directory without a
   `.git` repository.
 - `-p` / `--profile <NAME>`: layers `$CODEX_HOME/<NAME>.config.toml` on top of
-  base config.
+  base `$CODEX_HOME/config.toml` (only effective when `--ignore-user-config` is
+  not passed).
 
-## Fine-grained permission profiles
+## Fine-grained permission profiles and tool controls
 
 Codex supports named permission profiles configured via
 `default_permissions = "<name>"` with `[permissions.<name>.filesystem]` and
-`[permissions.<name>.network]` tables:
+`[permissions.<name>.network]` tables, alongside top-level tool and context
+settings (all validated empirically on `codex-cli 0.172.0` via
+`codex sandbox -p <profile> -P <permission-profile>`):
 
 - Filesystem entries accept `"read"`, `"write"`, and `"deny"`, including special
-  roots such as `":root"` and `":minimal"`. Specific path entries override
-  broader grants, enabling explicit denial of controller directories,
-  `$CODEX_HOME`, `/proc`, `/tmp`, `/run`, and `/var/run` while granting `"read"`
-  to the prepared workspace.
+  roots such as `":root"` and `":minimal"`. More specific path entries override
+  broader grants.
 - `[permissions.<name>.network]` supports `enabled = false` to disable outbound
-  network access for sandboxed commands.
+  network access for sandboxed child commands.
+- `web_search = "disabled"` disables Codex's built-in web-search tool (which
+  defaults to `"cached"` and executes outside the local command sandbox).
+- `[mcp_servers]` (empty table) declares no MCP servers in the profile.
+- `project_doc_max_bytes = 0` disables automatic loading of repository
+  instruction files (such as `AGENTS.md`).
 - Fine-grained permission profiles do not compose with legacy `--sandbox` /
   `sandbox_mode`; passing `--sandbox` selects the legacy sandbox model instead
   of `default_permissions`.
-- `codex sandbox -p <profile> -P <permission-profile> -- <cmd>` exercises the
-  exact resolved sandbox profile without invoking the model or loading auth
-  credentials.
+- `codex sandbox -p <profile> -P <permission-profile> -- <cmd>` executes a
+  command under the resolved sandbox profile without invoking the model or
+  loading authentication credentials.
 
-## Linux Bubblewrap and AppArmor prerequisites
+## Linux sandboxing mechanism
 
 On Linux, Codex enforces command sandboxing using Bubblewrap (`bwrap`) and
-seccomp filters. On Ubuntu 24.04+, kernel hardening
-(`kernel.apparmor_restrict_unprivileged_userns = 1`) blocks unprivileged user
-namespaces for `/usr/bin/bwrap` unless a scoped AppArmor profile authorizes
-`userns` for `bwrap` (for example, Ubuntu's `apparmor-profiles` extra profile
-`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` installed to
-`/etc/apparmor.d/bwrap-userns-restrict` and loaded with `apparmor_parser -r`).
-Stacking conflicting AppArmor profiles on `/usr/bin/bwrap` prevents profile
-attachment and breaks sandbox startup.
+seccomp filters. Sandbox startup requires the host kernel and AppArmor policy
+to allow `/usr/bin/bwrap` to create unprivileged user namespaces; conflicting
+AppArmor profiles attached to `/usr/bin/bwrap` prevent profile attachment and
+break sandbox initialization.
 
 ## Limits
 
-- Permission profiles govern local sandboxed commands; MCP servers and external
-  connectors have separate controls.
-- Exact AppArmor extra-profile paths vary across Ubuntu releases; readiness
-  probes should verify `bwrap` and `codex sandbox` before restoring credentials.
+- Permission profiles govern local sandboxed child commands; built-in model
+  tools (`web_search`) and MCP servers are governed by separate configuration
+  keys.
+- Availability of system `bwrap` and AppArmor profile layout depends on the
+  Linux distribution release.
 
 ## Sources
 
