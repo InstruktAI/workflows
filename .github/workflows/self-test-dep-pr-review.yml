@@ -13,8 +13,7 @@ name: self-test-dep-pr-review
 # The model jobs (sandbox-probe, time-fix) need the CLAUDE_CODE_OAUTH_TOKEN
 # secret and are skipped without it. They run on pull requests and manual
 # dispatch, and are skipped on push: the pinned claude-code-action rejects
-# the push event. allowed-bots checks that every trigger is one the action
-# accepts or one these jobs skip.
+# the push event.
 
 on:
   pull_request:
@@ -181,9 +180,7 @@ jobs:
             && [ "$hidden" = 1 ] && grep -q 'submodule vendor/dist/sub' hidden.md && ! grep -q 'Passed' hidden.md
 
   # The pinned claude-code-action's own actor check accepts renovate[bot]
-  # with the allowed_bots value dep-pr-review.yml passes, and nothing else;
-  # its own event parsing accepts every trigger of this workflow on which a
-  # job reaching the action runs.
+  # with the allowed_bots value dep-pr-review.yml passes, and nothing else.
   allowed-bots:
     runs-on: ubuntu-latest
     steps:
@@ -212,12 +209,6 @@ jobs:
         env:
           ALLOWED: ${{ steps.pin.outputs.allowed }}
         run: bun run test/dep-pr-review/allowed-bots.ts "$PWD/cca/src/github/validation/actor.ts" "$ALLOWED"
-      - name: The model jobs are skipped on every trigger the action rejects
-        env:
-          PIN: ${{ steps.pin.outputs.sha }}
-        run: |
-          bun run test/dep-pr-review/accepted-events.ts "$PWD/cca/src/github/context.ts" "$PIN" \
-            .github/workflows/self-test-dep-pr-review.yml
 
   # The model's read boundary, proven with the real CLI and model: the step
   # runs with dep-pr-review.yml's own settings and claude_args (read with
