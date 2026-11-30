@@ -1,6 +1,5 @@
 ---
 description: Diff-triggered live verification checks for workflows born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification.
-delivered_by: [layer2-trigger-workflow-event-paths]
 ---
 
 # Reliability Checklist — Policy
