@@ -215,7 +215,8 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
-          # As dep-pr-review.yml's review step: any sender, the prompt is fixed.
+          # As dep-pr-review.yml's review step: bot and app senders are not
+          # rejected, since the prompt is fixed.
           allowed_bots: '*'
           display_report: false
           settings: ${{ steps.config.outputs.settings }}
