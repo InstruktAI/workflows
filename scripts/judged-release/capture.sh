@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Resolve completed baseline, apply total version precedence, and export sealed read-only evidence.
+# Resolve completed baseline, apply total version precedence, and export read-only evidence.
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:?REPO_DIR is required}"
@@ -11,6 +11,16 @@ TAG_PREFIX="${TAG_PREFIX:-v}"
 VERSION_INPUT="${VERSION_INPUT:-}"
 INITIAL_VERSION_INPUT="${INITIAL_VERSION_INPUT:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[! $'\t'$'\r'$'\n']*}"}"
+  s="${s%"${s##*[! $'\t'$'\r'$'\n']}"}"
+  printf '%s' "$s"
+}
+
+VERSION_INPUT="$(trim_ws "$VERSION_INPUT")"
+INITIAL_VERSION_INPUT="$(trim_ws "$INITIAL_VERSION_INPUT")"
 
 actual_head="$(git -C "$REPO_DIR" rev-parse HEAD)"
 if [[ "$actual_head" != "$CAPTURED_SHA" ]]; then
@@ -72,20 +82,39 @@ fi
   printf 'commit_count=%s\n' "$commit_count"
 } >> "$GITHUB_OUTPUT"
 
-# Skip heavy evidence export when no AI evaluation runs (no-change or 0-commit stated promotion).
-if [[ "$ai_task" == "none" ]]; then
+# Exit early only when no release will be emitted.
+if [[ "$decision_mode" == "no-change" ]]; then
   exit 0
 fi
 
 rm -rf "$OUT_DIR"
-mkdir -p "${OUT_DIR}/evidence/diffs" "${OUT_DIR}/source" "${OUT_DIR}/baseline"
+mkdir -p "${OUT_DIR}/evidence"
 
 if [[ -n "$baseline_commit" ]]; then
   git -C "$REPO_DIR" log --format='%h %s' "${baseline_commit}..${CAPTURED_SHA}" > "${OUT_DIR}/evidence/commits.txt"
+else
+  git -C "$REPO_DIR" log --format='%h %s' "${CAPTURED_SHA}" > "${OUT_DIR}/evidence/commits.txt"
+fi
+
+printf '%s\n' "$decision_json" | jq \
+  --arg repo "$REPO" \
+  --arg sha "$CAPTURED_SHA" \
+  --arg prefix "$TAG_PREFIX" \
+  --argjson commits "$commit_count" \
+  '. + {repository: $repo, captured_sha: $sha, tag_prefix: $prefix, commit_count: $commits}' \
+  > "${OUT_DIR}/evidence/manifest.json"
+
+# Stated releases skip Claude and only need commits.txt and manifest.json for notes assembly.
+if [[ "$ai_task" == "none" ]]; then
+  exit 0
+fi
+
+mkdir -p "${OUT_DIR}/evidence/diffs" "${OUT_DIR}/source" "${OUT_DIR}/baseline"
+
+if [[ -n "$baseline_commit" ]]; then
   git -C "$REPO_DIR" diff --stat "${baseline_commit}..${CAPTURED_SHA}" > "${OUT_DIR}/evidence/diffs/stat.txt"
   git -C "$REPO_DIR" diff "${baseline_commit}..${CAPTURED_SHA}" > "${work}/raw.diff"
 else
-  git -C "$REPO_DIR" log --format='%h %s' "${CAPTURED_SHA}" > "${OUT_DIR}/evidence/commits.txt"
   git -C "$REPO_DIR" show --stat --format='' "${CAPTURED_SHA}" > "${OUT_DIR}/evidence/diffs/stat.txt"
   : > "${work}/raw.diff"
 fi
@@ -122,14 +151,6 @@ fi
 
 cp "${SCRIPTS_DIR}/prompts/${ai_task}.md" "${OUT_DIR}/prompt.md"
 cp "${SCRIPTS_DIR}/prompts/${ai_task}.schema.json" "${OUT_DIR}/schema.json"
-
-printf '%s\n' "$decision_json" | jq \
-  --arg repo "$REPO" \
-  --arg sha "$CAPTURED_SHA" \
-  --arg prefix "$TAG_PREFIX" \
-  --argjson commits "$commit_count" \
-  '. + {repository: $repo, captured_sha: $sha, tag_prefix: $prefix, commit_count: $commits}' \
-  > "${OUT_DIR}/evidence/manifest.json"
 
 python3 -I "${SCRIPTS_DIR}/judge_logic.py" export-tree \
   --manifest-only \
