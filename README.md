@@ -27,7 +27,7 @@ toolchain, pipelines just push buttons.
 | `bench.yml`            | CodSpeed benchmarks (Rust, Python) with regression reports on PRs (see below) |
 | `company-skill.yml`    | Render a company's knowledge into its committed `AGENTS.md` and its Claude plugin, publish when changed (see below) |
 | `company-skill-check.yml` | Validate a company's knowledge documents on a pull request, read access only (see below) |
-| `judged-release.yml`   | Intelligence-operated release judgment, Claude/Codex failover, SemVer decision, and same-run handoff (see below) |
+| `judged-release.yml`   | Intelligence-operated release judgment via Claude subscription, mandatory release summary, SemVer decision, and same-run handoff (see below) |
 
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
@@ -439,26 +439,37 @@ concurrency group, so they queue instead of racing.
 
 ## Intelligence-operated releases: `judged-release.yml`
 
-Evaluates default-branch changes since the last completed GitHub Release via
-read-only native AI CLIs (`claude` first, `codex` fallback), computes the next
-SemVer (`<1.0.0` maps `major`/`minor` to next minor; `1.0.0` requires explicit
-`version`), and hands version, captured commit, and release notes to caller jobs
-in the same run. Runs fail closed outside trusted default-branch triggers
-(`schedule`, `push` to default branch, `workflow_dispatch`). Callers serialize
-with `concurrency` (`cancel-in-progress: false`), compose after checks via
-`needs:`, publish non-draft, non-prerelease `<tag-prefix>X.Y.Z` releases, and
-skip publication when `needs.release.outputs.dry-run == 'true'`.
+Evaluates default-branch changes since the last completed GitHub Release via a
+pinned, read-only native Claude Code CLI (`CLAUDE_CODE_OAUTH_TOKEN`, created
+with `claude setup-token`), computes the next SemVer (`<1.0.0` maps `major` and
+`minor` to the next minor; `1.0.0` requires an explicit `version`), and hands
+version, captured commit, and release notes to caller jobs in the same run.
 
-### Claude-only caller
+Every released run produces a non-blank user-facing summary alongside the
+release commit list — automatic runs fail closed if Claude cannot produce one,
+and maintainer-stated runs must pass both `version` and `summary` together (an
+unpaired input fails fast in `guard`, and a valid pair bypasses Claude while
+still assembling the full commit list). Runs fail closed outside trusted
+default-branch triggers (`schedule`, `push` to default branch,
+`workflow_dispatch`). No GitHub Environment setup is required, and the reusable
+workflow requires only `permissions: { contents: read }`.
 
-Pass `providers: claude` and `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`),
-with no Codex environment:
+Callers serialize with a non-cancelling `concurrency` group, compose after
+checks via `needs:`, publish non-draft, non-prerelease `<tag-prefix>X.Y.Z`
+releases at `needs.release.outputs.commit`, and skip publication when
+`needs.release.outputs.dry-run == 'true'`.
 
 ```yaml
 name: release
+
 on:
   schedule: [{ cron: '0 6 * * *' }]
   workflow_dispatch:
+    inputs:
+      operation: { description: 'release or dry-run', type: choice, options: [release, dry-run], default: release }
+      version: { description: 'Optional explicit SemVer (requires summary)', type: string, default: '' }
+      summary: { description: 'User-facing release summary (requires version)', type: string, default: '' }
+
 concurrency: { group: release, cancel-in-progress: false }
 permissions: { contents: read }
 
@@ -467,37 +478,15 @@ jobs:
     uses: InstruktAI/workflows/.github/workflows/ci-rust.yml@v1
   release:
     needs: [checks]
-    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
-    with:
-      providers: claude
-      initial-version: '0.1.0'
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-```
-
-### Claude + Codex failover caller
-
-Pass only the needed named secrets via explicit `secrets:` mapping (both within
-and across organizations). GitHub resolves named mappings for secrets stored
-solely in `codex-environment` (default `codex-release`) when the called Codex
-job binds that environment, so `secrets: inherit` is not needed:
-
-```yaml
-jobs:
-  checks:
-    uses: InstruktAI/workflows/.github/workflows/ci-rust.yml@v1
-  release:
-    needs: [checks]
-    permissions: { contents: read, actions: read }
+    permissions: { contents: read }
     uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
     with:
       operation: ${{ inputs.operation || 'release' }}
       version: ${{ inputs.version || '' }}
+      summary: ${{ inputs.summary || '' }}
       initial-version: '0.1.0'
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      CODEX_AUTH_AGE_IDENTITY: ${{ secrets.CODEX_AUTH_AGE_IDENTITY }}
-      CODEX_AUTH_SEED: ${{ secrets.CODEX_AUTH_SEED }} # needed only for seed/reseed
   publish:
     needs: [release]
     if: needs.release.outputs.released == 'true' && needs.release.outputs.dry-run != 'true'
@@ -508,22 +497,6 @@ jobs:
         with: { name: "${{ needs.release.outputs.notes-artifact }}", path: release-handoff }
       # Build at commit, tag with tag, publish github-release-body.md (full release-notes.md + release-handoff.json).
 ```
-
-### Codex environment and seeding prerequisites
-
-1. Restrict `codex-environment` (default `codex-release`) deployment branch
-   policy exclusively to the default branch.
-2. Store `CODEX_AUTH_AGE_IDENTITY` (`age-keygen` X25519 key) and
-   `CODEX_AUTH_SEED` (Codex `auth.json`) strictly inside `codex-environment`,
-   never in repo/org scope or workflow inputs.
-3. Dispatch on the default branch with `operation: seed` to initialize the
-   encrypted 90-day artifact chain (or `reseed` after expiry, revocation, or an
-   unsettled run); `keepalive-codex` refreshes stale logins automatically on
-   Claude-judged runs without blocking Claude's handoff.
-4. **GitHub Environments caveat:** Standard environments enforce branch/tag
-   policies, not workflow-filename exclusivity; limiting `codex-environment` to
-   the release workflow relies on default-branch review governance (or a Custom
-   Deployment Protection Rule GitHub App).
 
 ## Releasing this repository
 
