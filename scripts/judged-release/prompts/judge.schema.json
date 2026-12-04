@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "classification",
+    "rationale",
+    "contract_changes",
+    "release_notes",
+    "assessment_complete"
+  ],
+  "properties": {
+    "classification": {
+      "type": "string",
+      "enum": ["none", "patch", "minor", "major"],
+      "description": "SemVer impact of actual public-contract changes since baseline."
+    },
+    "rationale": {
+      "type": "string",
+      "description": "Non-empty concise explanation grounded in inspected code and public-contract impact."
+    },
+    "contract_changes": {
+      "type": "array",
+      "description": "Concrete public-contract changes observed in the interval (may be empty for none or internal patch fixes).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["surface", "item", "change_type", "details"],
+        "properties": {
+          "surface": {
+            "type": "string",
+            "description": "Public surface affected (e.g. CLI, API, workflow, config, schema, output)."
+          },
+          "item": {
+            "type": "string",
+            "description": "Specific symbol, command, endpoint, input, or behavior affected."
+          },
+          "change_type": {
+            "type": "string",
+            "enum": ["added", "modified", "removed"],
+            "description": "Nature of the change to this public item."
+          },
+          "details": {
+            "type": "string",
+            "description": "Concise description of the behavioral or compatibility impact."
+          }
+        }
+      }
+    },
+    "release_notes": {
+      "type": "string",
+      "description": "Non-empty user-facing Markdown summary of the release; empty string permitted only when classification is 'none'."
+    },
+    "assessment_complete": {
+      "type": "boolean",
+      "description": "True only when inspection of the interval completed cleanly; false if blocked or incomplete."
+    }
+  }
+}
