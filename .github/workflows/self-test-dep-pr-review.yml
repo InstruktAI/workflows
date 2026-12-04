@@ -8,8 +8,12 @@ name: self-test-dep-pr-review
 #   advisory-fix    - under the shared Renovate preset an advisory fix is
 #                     proposed at once while an ordinary update waits.
 #   time-fix        - the whole dep-pr-review workflow, model included,
-#                     passes the genuine `time` fix. Needs the
-#                     CLAUDE_CODE_OAUTH_TOKEN secret; skipped without it.
+#                     passes the genuine `time` fix.
+#
+# The model jobs (sandbox-probe, time-fix) need the CLAUDE_CODE_OAUTH_TOKEN
+# secret and are skipped without it. They run on pull requests and manual
+# dispatch, and are skipped on push: the pinned claude-code-action rejects
+# the push event.
 
 on:
   pull_request:
@@ -212,7 +216,7 @@ jobs:
   # canary must not appear anywhere in the session transcript.
   sandbox-probe:
     needs: token
-    if: needs.token.outputs.present == 'true'
+    if: needs.token.outputs.present == 'true' && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -427,7 +431,7 @@ jobs:
 
   time-fix:
     needs: token
-    if: needs.token.outputs.present == 'true'
+    if: needs.token.outputs.present == 'true' && github.event_name != 'push'
     permissions:
       contents: read
       pull-requests: write
