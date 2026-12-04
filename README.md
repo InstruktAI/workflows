@@ -439,25 +439,20 @@ concurrency group, so they queue instead of racing.
 
 ## Intelligence-operated releases: `judged-release.yml`
 
-Evaluates changes on a repository's default branch since its last completed
-GitHub Release using read-only native AI CLIs (`claude` first, `codex` fallback
-by default), calculates the next SemVer deterministically (`<1.0.0` maps both
-`major` and `minor` to the next minor; `1.0.0` requires an explicit `version`),
-and hands the version, captured commit, and release notes to downstream caller
-jobs in the same run.
-
-Runs execute only on the default branch from trusted triggers (`schedule`,
-`push` to default branch, or `workflow_dispatch`); untrusted triggers and
-non-default branches fail closed before reading credentials. Serialize release
-runs with a caller `concurrency` group (`cancel-in-progress: false`), run
-checks before calling `judged-release.yml` via `needs:`, publish completed
-releases as non-draft, non-prerelease GitHub Releases matching `<tag-prefix>X.Y.Z`,
-and honor `needs.release.outputs.dry-run == 'true'` by skipping publication.
+Evaluates default-branch changes since the last completed GitHub Release via
+read-only native AI CLIs (`claude` first, `codex` fallback), computes the next
+SemVer (`<1.0.0` maps `major`/`minor` to next minor; `1.0.0` requires explicit
+`version`), and hands version, captured commit, and release notes to caller jobs
+in the same run. Runs fail closed outside trusted default-branch triggers
+(`schedule`, `push` to default branch, `workflow_dispatch`). Callers serialize
+with `concurrency` (`cancel-in-progress: false`), compose after checks via
+`needs:`, publish non-draft, non-prerelease `<tag-prefix>X.Y.Z` releases, and
+skip publication when `needs.release.outputs.dry-run == 'true'`.
 
 ### Claude-only caller
 
-Pass `providers: claude` and explicit `CLAUDE_CODE_OAUTH_TOKEN` (from
-`claude setup-token`). No `secrets: inherit` or Codex environment is needed:
+Pass `providers: claude` and `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`),
+with no Codex environment:
 
 ```yaml
 name: release
@@ -482,10 +477,10 @@ jobs:
 
 ### Claude + Codex failover caller
 
-Same-organization callers using Codex pass `secrets: inherit` so Codex jobs can
-read environment-scoped secrets from `codex-environment` (default
-`codex-release`). Cross-organization callers cannot use `secrets: inherit` and
-should use Claude-only mode or an intra-organization mirror:
+Pass only the needed named secrets via explicit `secrets:` mapping (both within
+and across organizations). GitHub resolves named mappings for secrets stored
+solely in `codex-environment` (default `codex-release`) when the called Codex
+job binds that environment, so `secrets: inherit` is not needed:
 
 ```yaml
 jobs:
@@ -499,7 +494,10 @@ jobs:
       operation: ${{ inputs.operation || 'release' }}
       version: ${{ inputs.version || '' }}
       initial-version: '0.1.0'
-    secrets: inherit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CODEX_AUTH_AGE_IDENTITY: ${{ secrets.CODEX_AUTH_AGE_IDENTITY }}
+      CODEX_AUTH_SEED: ${{ secrets.CODEX_AUTH_SEED }} # needed only for seed/reseed
   publish:
     needs: [release]
     if: needs.release.outputs.released == 'true' && needs.release.outputs.dry-run != 'true'
@@ -507,33 +505,25 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ needs.release.outputs.notes-artifact }}
-          path: release-handoff
-      # Build at needs.release.outputs.commit, tag needs.release.outputs.tag,
-      # and publish with release-handoff/github-release-body.md (full notes in
-      # release-handoff/release-notes.md; metadata in release-handoff/release-handoff.json).
+        with: { name: "${{ needs.release.outputs.notes-artifact }}", path: release-handoff }
+      # Build at commit, tag with tag, publish github-release-body.md (full release-notes.md + release-handoff.json).
 ```
 
 ### Codex environment and seeding prerequisites
 
-1. Create `codex-environment` (default `codex-release`) with a deployment
-   branch policy restricted exclusively to the default branch.
-2. Store `CODEX_AUTH_AGE_IDENTITY` (an `age-keygen` X25519 private key) and
-   `CODEX_AUTH_SEED` (initial/replacement Codex `auth.json`) strictly inside
-   `codex-environment`, never in repository/organization scope or workflow inputs.
-3. Isolate unrelated publish, deploy, or signing secrets in their own GitHub
-   Environments rather than repository or organization scope when using
-   `secrets: inherit`.
-4. Dispatch the caller workflow on the default branch with `operation: seed`
-   to initialize the encrypted 90-day artifact chain (or `operation: reseed` to
-   recover after expiry, revocation, or an unsettled run). During Claude-judged
-   runs, `keepalive-codex` refreshes the saved login automatically once it
-   reaches the 7-day threshold without blocking Claude's handoff.
-5. **GitHub Actions environment caveat:** Standard GitHub Environments enforce
-   branch/tag policies, not workflow-filename exclusivity. Restricting
-   `codex-environment` to the release workflow relies on default-branch review
-   governance (or an optional Custom Deployment Protection Rule GitHub App).
+1. Restrict `codex-environment` (default `codex-release`) deployment branch
+   policy exclusively to the default branch.
+2. Store `CODEX_AUTH_AGE_IDENTITY` (`age-keygen` X25519 key) and
+   `CODEX_AUTH_SEED` (Codex `auth.json`) strictly inside `codex-environment`,
+   never in repo/org scope or workflow inputs.
+3. Dispatch on the default branch with `operation: seed` to initialize the
+   encrypted 90-day artifact chain (or `reseed` after expiry, revocation, or an
+   unsettled run); `keepalive-codex` refreshes stale logins automatically on
+   Claude-judged runs without blocking Claude's handoff.
+4. **GitHub Environments caveat:** Standard environments enforce branch/tag
+   policies, not workflow-filename exclusivity; limiting `codex-environment` to
+   the release workflow relies on default-branch review governance (or a Custom
+   Deployment Protection Rule GitHub App).
 
 ## Releasing this repository
 
