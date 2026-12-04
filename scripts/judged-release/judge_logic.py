@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pure-data deterministic logic for the judged-release shared workflow.
+"""Pure-data deterministic logic for the Claude-only judged-release workflow.
 
 Stdlib-only, zero-subprocess, zero-network helper invoked by
-scripts/judged-release/*.sh across six subcommands: semver, export-tree,
-validate-report, verify-auth-chain, assemble-notes, and scrub.
+scripts/judged-release/*.sh across four subcommands: semver, export-tree,
+validate-report, and assemble-notes.
 """
 
 from __future__ import annotations
@@ -16,34 +16,24 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
 
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-TRUSTED_EVENTS = frozenset({"schedule", "push", "workflow_dispatch"})
-AUTH_ARTIFACT_PREFIX = "codex-auth-"
-AUTH_SCHEMA_VERSION = 1
 GITHUB_RELEASE_BODY_UTF16_LIMIT = 125_000
-DEFAULT_KEEPALIVE_DAYS = 7
 
 
 class Command(StrEnum):
     SEMVER = "semver"
     EXPORT_TREE = "export-tree"
     VALIDATE_REPORT = "validate-report"
-    VERIFY_AUTH_CHAIN = "verify-auth-chain"
     ASSEMBLE_NOTES = "assemble-notes"
-    SCRUB = "scrub"
 
 
 class Operation(StrEnum):
     RELEASE = "release"
     DRY_RUN = "dry-run"
-    SEED = "seed"
-    RESEED = "reseed"
 
 
 class DecisionMode(StrEnum):
@@ -52,8 +42,6 @@ class DecisionMode(StrEnum):
     STATED = "stated"
     NO_CHANGE = "no-change"
     NO_RELEASE = "no-release"
-    SEED = "seed"
-    RESEED = "reseed"
 
 
 class Classification(StrEnum):
@@ -69,17 +57,6 @@ class ChangeType(StrEnum):
     REMOVED = "removed"
 
 
-class AuthPhase(StrEnum):
-    SEEDED = "seeded"
-    BEGUN = "begun"
-    SETTLED = "settled"
-
-
-class Provider(StrEnum):
-    CLAUDE = "claude"
-    CODEX = "codex"
-
-
 class AiTask(StrEnum):
     NONE = "none"
     JUDGE = "judge"
@@ -89,24 +66,6 @@ class AiTask(StrEnum):
 class SemverMode(StrEnum):
     CAPTURE = "capture"
     STEP = "step"
-
-
-class AuthCheckMode(StrEnum):
-    CHECK = "check"
-    RESTORE = "restore"
-    SEED = "seed"
-    RESEED = "reseed"
-
-
-class AuthStatus(StrEnum):
-    OK = "ok"
-    EXISTS = "exists"
-    MISSING = "missing"
-    UNSETTLED = "unsettled"
-    INVALID = "invalid"
-
-
-PHASE_ORDER: dict[AuthPhase, int] = {AuthPhase.SEEDED: 0, AuthPhase.BEGUN: 1, AuthPhase.SETTLED: 2}
 
 
 @dataclass(frozen=True, order=True)
@@ -162,23 +121,6 @@ class SummaryReport:
 
 
 @dataclass(frozen=True)
-class AuthRecord:
-    artifact_id: int
-    name: str
-    digest: str
-    phase: AuthPhase
-    generation: int
-    run_id: int
-    run_attempt: int
-    refreshed_at: datetime
-    refreshed_at_raw: str
-    reseed: bool
-    predecessor: dict[str, object] | None
-    begin_checkpoint: dict[str, object] | None
-    age_recipient_sha256: str
-
-
-@dataclass(frozen=True)
 class ReleaseHandoff:
     version: str
     tag: str
@@ -186,7 +128,6 @@ class ReleaseHandoff:
     dry_run: bool
     decision_mode: DecisionMode
     classification: Classification | None
-    provider: Provider | None
     baseline_version: str
     baseline_commit: str
     commit_count: int
@@ -197,7 +138,6 @@ class ReleaseHandoff:
         data = asdict(self)
         data["decision_mode"] = self.decision_mode.value
         data["classification"] = self.classification.value if self.classification is not None else ""
-        data["provider"] = self.provider.value if self.provider is not None else ""
         return data
 
 
@@ -238,12 +178,6 @@ def _as_bool(v: object, label: str) -> bool:
     return v
 
 
-def _as_int(v: object, label: str) -> int:
-    if type(v) is not int:
-        raise ValueError(f"{label} must be an integer")
-    return v
-
-
 def _parse_semver(raw: str) -> SemVer:
     m = SEMVER_RE.fullmatch(raw)
     if m is None:
@@ -256,13 +190,6 @@ def _match_prefixed(tag: str, prefix: str) -> SemVer | None:
         return None
     m = SEMVER_RE.fullmatch(tag[len(prefix) :])
     return SemVer(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
-
-
-def _parse_iso_utc(raw: str, label: str) -> datetime:
-    dt = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
-    if dt.tzinfo is None:
-        raise ValueError(f"{label} must include timezone offset")
-    return dt.astimezone(timezone.utc)
 
 
 def _load_secrets(path: Path | None) -> list[str]:
@@ -341,19 +268,21 @@ def _cmd_semver(argv: list[str]) -> int:
         tag_commits = {k: _as_str(v, f"tag_commits[{k}]") for k, v in _as_dict(_load_json(a.tag_commits_json), "tag_commits").items()}
         base, recorded = _resolve_baseline(_as_list(_load_json(a.releases_json), "releases"), _as_list(_load_json(a.tags_json), "tags"), tag_commits, a.tag_prefix)
         rec_sorted = sorted(recorded, key=_parse_semver)
-        if a.version:
-            raw_v = a.version[len(a.tag_prefix) :] if a.tag_prefix and a.version.startswith(a.tag_prefix) else a.version
+        version_trimmed = a.version.strip()
+        if version_trimmed:
+            raw_v = version_trimmed[len(a.tag_prefix) :] if a.tag_prefix and version_trimmed.startswith(a.tag_prefix) else version_trimmed
             stated = _parse_semver(raw_v)
             if str(stated) in recorded:
                 return _fail(f"stated version {stated} is already present in recorded releases or Git tags")
             if base is not None and stated <= base.version:
                 return _fail(f"stated version {stated} must be strictly greater than baseline {base.version}")
-            task = AiTask.NONE if base and a.captured_sha == base.commit else AiTask.SUMMARY
-            dec = VersionDecision(DecisionMode.STATED, task, str(base.version) if base else "", base.commit if base else "", "", str(stated), rec_sorted)
+            # Explicit paired version + summary always skips Claude (ai_task = none).
+            dec = VersionDecision(DecisionMode.STATED, AiTask.NONE, str(base.version) if base else "", base.commit if base else "", "", str(stated), rec_sorted)
         elif base is None:
-            if not a.initial_version:
+            initial_trimmed = a.initial_version.strip()
+            if not initial_trimmed:
                 return _fail("first release requires a valid stable SemVer in initial-version")
-            declared = _parse_semver(a.initial_version)
+            declared = _parse_semver(initial_trimmed)
             if str(declared) in recorded:
                 return _fail(f"initial-version {declared} is already present in recorded releases or Git tags")
             dec = VersionDecision(DecisionMode.FIRST_RELEASE, AiTask.SUMMARY, "", "", str(declared), "", rec_sorted)
@@ -508,175 +437,6 @@ def _cmd_validate_report(argv: list[str]) -> int:
     return 0
 
 
-def _run_provenance_ok(run: dict[str, object], repo: str, branch: str, wf_path: str) -> bool:
-    r_obj, h_obj = run.get("repository"), run.get("head_repository")
-    if not isinstance(r_obj, dict) or r_obj.get("full_name") != repo:
-        return False
-    if isinstance(h_obj, dict) and (h_obj.get("full_name") != repo or bool(h_obj.get("fork", False))):
-        return False
-    return run.get("head_branch") == branch and run.get("event") in TRUSTED_EVENTS and run.get("path") == wf_path
-
-
-def _parse_envelope(
-    art: dict[str, object], run: dict[str, object], env_dir: Path, repo: str, branch: str, wf_path: str, rcpt: str
-) -> AuthRecord | None:
-    aid, name = _as_int(art["id"], "artifact.id"), _as_str(art["name"], "artifact.name")
-    digest = art["digest"] if isinstance(art.get("digest"), str) else ""
-    ep, cp = env_dir / str(aid) / "auth-envelope.json", env_dir / str(aid) / "auth-state.age"
-    if not ep.is_file() or not cp.is_file():
-        return None
-    env = _as_dict(_load_json(ep), "envelope")
-    keys = {"schema_version", "phase", "generation", "workflow_producer", "predecessor", "begin_checkpoint", "ciphertext_sha256", "age_recipient_sha256", "refreshed_at", "reseed"}
-    if set(env) != keys or _as_int(env["schema_version"], "schema_version") != AUTH_SCHEMA_VERSION:
-        return None
-    phase, gen = AuthPhase(_as_str(env["phase"], "phase")), _as_int(env["generation"], "generation")
-    env_rcpt, ct_sha = _as_str(env["age_recipient_sha256"], "age_recipient_sha256"), _as_str(env["ciphertext_sha256"], "ciphertext_sha256")
-    if gen < 0 or env_rcpt != rcpt or not SHA256_RE.fullmatch(ct_sha) or hashlib.sha256(cp.read_bytes()).hexdigest() != ct_sha:
-        return None
-    prod = _as_dict(env["workflow_producer"], "workflow_producer")
-    rid, ratt, patt = _as_int(run["id"], "run.id"), _as_int(run.get("run_attempt", 1), "run.run_attempt"), _as_int(prod.get("run_attempt"), "producer.run_attempt")
-    if (
-        prod.get("repository") != repo or prod.get("workflow_path") != wf_path or prod.get("event") != run.get("event")
-        or prod.get("ref") != f"refs/heads/{branch}" or prod.get("run_id") != rid or prod.get("head_sha") != run.get("head_sha")
-        or not (1 <= patt <= ratt)
-    ):
-        return None
-    ref_raw = _as_str(env["refreshed_at"], "refreshed_at")
-    return AuthRecord(
-        aid, name, digest, phase, gen, rid, patt, _parse_iso_utc(ref_raw, "refreshed_at"), ref_raw,
-        _as_bool(env["reseed"], "reseed"),
-        None if env["predecessor"] is None else _as_dict(env["predecessor"], "predecessor"),
-        None if env["begin_checkpoint"] is None else _as_dict(env["begin_checkpoint"], "begin_checkpoint"),
-        env_rcpt,
-    )
-
-
-def _rec_ref(r: AuthRecord) -> dict[str, object]:
-    return {"artifact_id": r.artifact_id, "name": r.name, "digest": r.digest, "generation": r.generation, "run_id": r.run_id, "run_attempt": r.run_attempt, "age_recipient_sha256": r.age_recipient_sha256}
-
-
-def _validate_active_chain(active: list[AuthRecord], by_id: dict[int, AuthRecord], rcpt: str) -> tuple[AuthStatus, str] | None:
-    seen: set[tuple[int, AuthPhase]] = set()
-    begun: dict[int, AuthRecord] = {}
-    settled: dict[int, AuthRecord] = {}
-    for r in active:
-        if (r.generation, r.phase) in seen:
-            return AuthStatus.INVALID, f"duplicate {r.phase.value} at generation {r.generation}; run operation=reseed"
-        seen.add((r.generation, r.phase))
-        if r.phase == AuthPhase.BEGUN:
-            begun[r.generation] = r
-        elif r.phase == AuthPhase.SETTLED:
-            if r.begin_checkpoint is None or r.begin_checkpoint.get("generation") != r.generation:
-                return AuthStatus.INVALID, f"settled generation {r.generation} missing matching begin_checkpoint; run operation=reseed"
-            settled[r.generation] = r
-    for gen, b in sorted(begun.items()):
-        s = settled.get(gen)
-        if s is None or s.begin_checkpoint is None:
-            return AuthStatus.UNSETTLED, f"unsettled begun checkpoint at generation {gen}; run operation=reseed"
-        cp = s.begin_checkpoint
-        if cp.get("artifact_id") != b.artifact_id or cp.get("generation") != b.generation or (b.digest and cp.get("digest") not in (None, "", b.digest)):
-            return AuthStatus.INVALID, f"settled generation {gen} mismatches begun checkpoint; run operation=reseed"
-    for r in active:
-        if r.predecessor is None:
-            if r.phase != AuthPhase.SEEDED:
-                return AuthStatus.INVALID, f"{r.phase.value} at generation {r.generation} missing predecessor; run operation=reseed"
-            continue
-        pgen, pid = r.predecessor.get("generation"), r.predecessor.get("artifact_id")
-        if type(pgen) is not int or pgen >= r.generation or r.predecessor.get("age_recipient_sha256") != rcpt:
-            return AuthStatus.INVALID, f"invalid predecessor link at generation {r.generation}; run operation=reseed"
-        if type(pid) is int and pid in by_id:
-            pred = by_id[pid]
-            if pred.generation != pgen or (pred.digest and r.predecessor.get("digest") not in (None, "", pred.digest)):
-                return AuthStatus.INVALID, f"predecessor digest/generation mismatch at generation {r.generation}; run operation=reseed"
-    return None
-
-
-def _cmd_verify_auth_chain(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="judge_logic.py verify-auth-chain")
-    p.add_argument("--mode", required=True, choices=[m.value for m in AuthCheckMode])
-    p.add_argument("--artifacts-json", required=True, type=Path)
-    p.add_argument("--runs-json", required=True, type=Path)
-    p.add_argument("--envelopes-dir", required=True, type=Path)
-    p.add_argument("--repository", required=True)
-    p.add_argument("--default-branch", required=True)
-    p.add_argument("--workflow-path", required=True)
-    p.add_argument("--recipient-sha256", required=True)
-    p.add_argument("--now-iso", default="")
-    p.add_argument("--keepalive-days", type=int, default=DEFAULT_KEEPALIVE_DAYS)
-    a = p.parse_args(argv)
-    mode = AuthCheckMode(a.mode)
-    if not SHA256_RE.fullmatch(a.recipient_sha256):
-        return _fail("invalid --recipient-sha256")
-
-    now = _parse_iso_utc(a.now_iso, "--now-iso") if a.now_iso else datetime.now(timezone.utc)
-    runs_map = _as_dict(_load_json(a.runs_json), "runs")
-    verified: list[AuthRecord] = []
-    expired_n = rejected_n = 0
-    for i, item in enumerate(_as_list(_load_json(a.artifacts_json), "artifacts")):
-        art = _as_dict(item, f"artifacts[{i}]")
-        name = art.get("name")
-        if not isinstance(name, str) or not name.startswith(AUTH_ARTIFACT_PREFIX):
-            continue
-        if bool(art.get("expired", False)):
-            expired_n += 1
-            continue
-        wf = art.get("workflow_run")
-        run = runs_map.get(str(wf["id"])) if isinstance(wf, dict) and type(wf.get("id")) is int else None
-        if not isinstance(run, dict) or not _run_provenance_ok(run, a.repository, a.default_branch, a.workflow_path):
-            rejected_n += 1
-            continue
-        try:
-            rec = _parse_envelope(art, run, a.envelopes_dir, a.repository, a.default_branch, a.workflow_path, a.recipient_sha256)
-        except ValueError:
-            rec = None
-        if rec is None:
-            rejected_n += 1
-        else:
-            verified.append(rec)
-
-    verified.sort(key=lambda r: (r.generation, PHASE_ORDER[r.phase], r.artifact_id))
-    max_gen = max((r.generation for r in verified), default=-1)
-    meta: dict[str, object] = {"expired_count": expired_n, "rejected_count": rejected_n}
-
-    def emit(payload: dict[str, object], ok: bool) -> int:
-        print(json.dumps({**payload, **meta}, sort_keys=True))
-        return 0 if (ok or mode == AuthCheckMode.CHECK) else 1
-
-    if mode == AuthCheckMode.SEED:
-        if verified:
-            return emit({"status": AuthStatus.EXISTS, "allowed": False, "reason": "live verified Codex auth stream exists; use operation=reseed"}, False)
-        return emit({"status": AuthStatus.OK, "allowed": True, "next_generation": 0, "reseed": False, "predecessor": None}, True)
-    if mode == AuthCheckMode.RESEED:
-        restorable = [r for r in verified if r.phase in (AuthPhase.SEEDED, AuthPhase.SETTLED)]
-        return emit({"status": AuthStatus.OK, "allowed": True, "next_generation": max_gen + 1, "reseed": True, "predecessor": _rec_ref(restorable[-1]) if restorable else None}, True)
-    if not verified:
-        return emit({"status": AuthStatus.MISSING, "needs_refresh": False, "reason": "no live verified Codex auth stream; run operation=seed or reseed"}, False)
-
-    boundary = max((r.generation for r in verified if r.phase == AuthPhase.SEEDED and r.reseed), default=-1)
-    active = [r for r in verified if r.generation >= boundary]
-    err = _validate_active_chain(active, {r.artifact_id: r for r in verified}, a.recipient_sha256)
-    if err is not None:
-        return emit({"status": err[0], "needs_refresh": False, "reason": err[1]}, False)
-    restorable_active = [r for r in active if r.phase in (AuthPhase.SEEDED, AuthPhase.SETTLED)]
-    if not restorable_active:
-        return emit({"status": AuthStatus.MISSING, "needs_refresh": False, "reason": "no restorable seeded or settled record; run operation=reseed"}, False)
-    head = restorable_active[-1]
-    age = now - head.refreshed_at
-    return emit(
-        {
-            "status": AuthStatus.OK,
-            "head": _rec_ref(head),
-            "head_artifact_id": head.artifact_id,
-            "head_generation": head.generation,
-            "next_generation": max_gen + 1,
-            "refreshed_at": head.refreshed_at_raw,
-            "age_days": round(age.total_seconds() / 86400.0, 2),
-            "needs_refresh": age >= timedelta(days=a.keepalive_days),
-        },
-        True,
-    )
-
-
 def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
@@ -700,13 +460,12 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
     p.add_argument("--operation", choices=[o.value for o in Operation], default="")
     p.add_argument("--decision-mode", required=True, choices=[m.value for m in DecisionMode])
     p.add_argument("--classification", default="")
-    p.add_argument("--provider", default="")
     p.add_argument("--baseline-version", default="")
     p.add_argument("--baseline-commit", default="")
     p.add_argument("--repository", default="")
     p.add_argument("--notes-artifact", default="")
     p.add_argument("--commits-file", type=Path)
-    p.add_argument("--summary-text-file", type=Path)
+    p.add_argument("--summary-text-file", required=True, type=Path)
     p.add_argument("--attempts-json", required=True, type=Path)
     p.add_argument("--secrets-file", type=Path)
     p.add_argument("--out-dir", required=True, type=Path)
@@ -714,26 +473,32 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
 
     decision_mode = DecisionMode(a.decision_mode)
     classification = Classification(a.classification) if a.classification else None
-    provider = Provider(a.provider) if a.provider else None
     dry_run = a.operation == Operation.DRY_RUN if a.operation else a.dry_run == "true"
     secrets = _load_secrets(a.secrets_file)
+
     attempts = [_as_dict(x, f"attempts[{i}]") for i, x in enumerate(_as_list(_load_json(a.attempts_json), "attempts"))]
     if _has_secret(attempts, secrets):
         return _fail("handoff rejected: verbatim secret containment detected in attempts")
 
-    commits = [ln.strip() for ln in a.commits_file.read_text(encoding="utf-8").splitlines() if ln.strip()] if a.commits_file and a.commits_file.exists() else []
-    summary = a.summary_text_file.read_text(encoding="utf-8").strip() if a.summary_text_file and a.summary_text_file.exists() else ""
+    if not a.summary_text_file.is_file():
+        return _fail("release notes rejected: mandatory summary file is missing")
+    summary = a.summary_text_file.read_text(encoding="utf-8").strip()
+    if not summary:
+        return _fail("release notes rejected: mandatory user-facing summary must be non-blank")
+    if any(s in summary for s in secrets):
+        return _fail("release notes rejected: verbatim secret containment detected in summary")
+
+    commits = [ln.strip() for ln in a.commits_file.read_text(encoding="utf-8").splitlines() if ln.strip()] if a.commits_file and a.commits_file.is_file() else []
 
     lines = [f"# Release {a.tag}", ""]
     lines.append(f"Interval: `{a.baseline_commit[:12]}..{a.commit[:12]}` (baseline `{a.baseline_version}`)" if a.baseline_version and a.baseline_commit else f"Commit: `{a.commit[:12]}`")
-    lines.append("")
-    if summary:
-        lines.extend(["## Summary", "", summary, ""])
-    lines.extend(["## Commits", ""])
+    lines.extend(["", "## Summary", "", summary, "", "## Commits", ""])
     if commits:
         lines.extend(f"- `{e.split(' ', 1)[0]}` {e.split(' ', 1)[1]}" if " " in e else f"- {e}" for e in commits)
-    else:
+    elif a.baseline_version and a.baseline_commit:
         lines.append(f"No new commits since baseline `{a.baseline_version}` (`{a.baseline_commit}`); promoting commit `{a.commit}` as `{a.tag}`.")
+    else:
+        lines.append(f"Promoting commit `{a.commit}` as `{a.tag}`.")
     notes = "\n".join(lines).rstrip() + "\n"
     if any(s in notes for s in secrets):
         return _fail("release notes rejected: verbatim secret containment detected")
@@ -753,15 +518,13 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
         ]
         if cmp_url:
             footer_lines.append(f"- Comparison: {cmp_url}")
-        footer, header = "\n".join(footer_lines) + "\n", f"# Release {a.tag}\n\n"
-        if summary:
-            prefix = "## Summary\n\n"
-            budget = GITHUB_RELEASE_BODY_UTF16_LIMIT - _utf16_len(header) - _utf16_len(prefix) - _utf16_len(footer) - 34
-            gh_body = f"{header}{prefix}{_truncate_utf16(summary, max(budget, 0)).rstrip()}\n\n{footer}"
-        else:
-            gh_body = f"{header}{footer}"
+        footer, header, prefix = "\n".join(footer_lines) + "\n", f"# Release {a.tag}\n\n", "## Summary\n\n"
+        budget = GITHUB_RELEASE_BODY_UTF16_LIMIT - _utf16_len(header) - _utf16_len(prefix) - _utf16_len(footer) - 34
+        gh_body = f"{header}{prefix}{_truncate_utf16(summary, max(budget, 0)).rstrip()}\n\n{footer}"
+    if any(s in gh_body for s in secrets):
+        return _fail("release notes rejected: verbatim secret containment detected")
 
-    handoff = ReleaseHandoff(a.version, a.tag, a.commit, dry_run, decision_mode, classification, provider, a.baseline_version, a.baseline_commit, len(commits), truncated, attempts)
+    handoff = ReleaseHandoff(a.version, a.tag, a.commit, dry_run, decision_mode, classification, a.baseline_version, a.baseline_commit, len(commits), truncated, attempts)
     a.out_dir.mkdir(parents=True, exist_ok=True)
     (a.out_dir / "release-notes.md").write_text(notes, encoding="utf-8")
     (a.out_dir / "github-release-body.md").write_text(gh_body, encoding="utf-8")
@@ -770,24 +533,11 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
     return 0
 
 
-def _cmd_scrub(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="judge_logic.py scrub")
-    p.add_argument("--secrets-file", type=Path)
-    a = p.parse_args(argv)
-    text = sys.stdin.read()
-    for secret in sorted(_load_secrets(a.secrets_file), key=len, reverse=True):
-        text = text.replace(secret, "[REDACTED]")
-    sys.stdout.write(text)
-    return 0
-
-
 COMMANDS: dict[Command, Callable[[list[str]], int]] = {
     Command.SEMVER: _cmd_semver,
     Command.EXPORT_TREE: _cmd_export_tree,
     Command.VALIDATE_REPORT: _cmd_validate_report,
-    Command.VERIFY_AUTH_CHAIN: _cmd_verify_auth_chain,
     Command.ASSEMBLE_NOTES: _cmd_assemble_notes,
-    Command.SCRUB: _cmd_scrub,
 }
 
 
