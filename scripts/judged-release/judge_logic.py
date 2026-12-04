@@ -183,14 +183,21 @@ class ReleaseHandoff:
     tag: str
     commit: str
     dry_run: bool
-    decision_mode: str
-    classification: str
-    provider: str
+    decision_mode: DecisionMode
+    classification: Classification | None
+    provider: Provider | None
     baseline_version: str
     baseline_commit: str
     commit_count: int
     notes_truncated_for_github_release: bool
     attempts: list[dict[str, object]]
+
+    def to_wire(self) -> dict[str, object]:
+        data = asdict(self)
+        data["decision_mode"] = self.decision_mode.value
+        data["classification"] = self.classification.value if self.classification is not None else ""
+        data["provider"] = self.provider.value if self.provider is not None else ""
+        return data
 
 
 def _fail(msg: str) -> int:
@@ -704,10 +711,9 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
     p.add_argument("--out-dir", required=True, type=Path)
     a = p.parse_args(argv)
 
-    if a.classification:
-        Classification(a.classification)
-    if a.provider:
-        Provider(a.provider)
+    decision_mode = DecisionMode(a.decision_mode)
+    classification = Classification(a.classification) if a.classification else None
+    provider = Provider(a.provider) if a.provider else None
     dry_run = a.operation == Operation.DRY_RUN if a.operation else a.dry_run == "true"
     secrets = _load_secrets(a.secrets_file)
     attempts = [_as_dict(x, f"attempts[{i}]") for i, x in enumerate(_as_list(_load_json(a.attempts_json), "attempts"))]
@@ -754,11 +760,11 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
         else:
             gh_body = f"{header}{footer}"
 
-    handoff = ReleaseHandoff(a.version, a.tag, a.commit, dry_run, a.decision_mode, a.classification, a.provider, a.baseline_version, a.baseline_commit, len(commits), truncated, attempts)
+    handoff = ReleaseHandoff(a.version, a.tag, a.commit, dry_run, decision_mode, classification, provider, a.baseline_version, a.baseline_commit, len(commits), truncated, attempts)
     a.out_dir.mkdir(parents=True, exist_ok=True)
     (a.out_dir / "release-notes.md").write_text(notes, encoding="utf-8")
     (a.out_dir / "github-release-body.md").write_text(gh_body, encoding="utf-8")
-    (a.out_dir / "release-handoff.json").write_text(json.dumps(asdict(handoff), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (a.out_dir / "release-handoff.json").write_text(json.dumps(handoff.to_wire(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps({"commit_count": len(commits), "notes_truncated_for_github_release": truncated, "utf16_length": u16}, sort_keys=True))
     return 0
 
