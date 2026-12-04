@@ -117,8 +117,8 @@ workflow.
   release recorded by the consuming project whose tag resolves to a commit in
   repository history.
 - **Trusted default-branch trigger:** A non-external repository trigger
-  executing directly on the consuming repository's default branch, as
-  enumerated in `project/workflows/design/architecture/judged-release`.
+  executing directly on the consuming repository's default branch, admitted
+  by the allowlist owned by `scripts/judged-release/guard.sh`.
 - **Judgment report:** The schema-validated structured decision returned on a
   judged run (`project/workflows/design/architecture/judged-release`).
 - **Summary report:** The schema-validated optional summary returned on a
@@ -204,9 +204,11 @@ This context emits no platform events.
 
 ## Allowed values
 
-Closed input, output, and state enumerations are owned by
-`project/workflows/design/architecture/judged-release`; classification values
-and provider set are owned by
+Workflow input and output declarations live in
+`.github/workflows/judged-release.yml`. Admission allowlists live in
+`scripts/judged-release/guard.sh`, and closed state types live in
+`scripts/judged-release/judge_logic.py`. Classification and provider semantics
+are owned by
 `project/workflows/spec/feature/release/judged-release`.
 
 ## Known caveats
