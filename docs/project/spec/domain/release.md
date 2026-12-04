@@ -72,10 +72,16 @@ secret governance, build, publication, and completed-release recording under
     against the consuming project's default-branch release workflow and active
     protection key before restoration; expired records are never downloaded.
   - Every execution records a durable pre-execution checkpoint before invoking
-    Codex and settles the refreshed login after exit; any unsettled
+    Codex and settles any valid post-run login after exit; any unsettled
     pre-execution checkpoint at or after the latest verified reseed boundary
     halts restoration fail-closed until an explicit reseed establishes a new
     recovery boundary.
+  - Durable settlement of post-run login state and stream freshness are
+    distinct: unconditional post-run settlement closes the checkpoint chain and
+    preserves any rotated credential regardless of Codex execution outcome,
+    while stream freshness advances only on seeding, reseeding, or a confirmed
+    successful Codex execution (failed or timed-out executions carry forward
+    the predecessor's freshness timestamp).
   - A Codex report is eligible for release or summary consumption only after
     post-run settlement is confirmed.
   - Initial seeding refuses to overwrite a live, provenance-verified stream;
@@ -83,8 +89,9 @@ secret governance, build, publication, and completed-release recording under
     advances the generation monotonically.
   - When Codex is configured behind Claude, `CodexAuthStream`'s owner evaluates
     stream freshness on runs where Claude judged and Codex did not run,
-    refreshing the login once it reaches the internal keepalive threshold
-    without blocking Claude's release handoff.
+    refreshing the login once it reaches the internal keepalive threshold and
+    surfacing any failed or unsettled refresh visibly without blocking Claude's
+    release handoff.
   - Claude-only configurations neither require nor evaluate `CodexAuthStream`.
 - **Identifier:** `(repository, workflow_path)`.
 - **Lifecycle:** Initialized by seeding, advanced monotonically on each Codex
@@ -150,9 +157,9 @@ workflow.
     triggers), prior CI checks, or PR admission (consuming project).
   - Run serialization (`concurrency`) configuration (consuming project).
   - Consuming-repository environment deployment branch policies, default-branch
-    review governance, optional custom deployment protection rules, and
-    isolating unrelated publish/deploy/signing secrets outside repository or
-    organization scope when using `secrets: inherit` (consuming project).
+    review governance, optional custom deployment protection rules, and passing
+    only the named secrets required for the configured providers (consuming
+    project).
   - Manifest version declaration/mutation, build, packaging, installer proof,
     publication, dry-run suppression, and completed-release recording
     (consuming project).
