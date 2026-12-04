@@ -15,15 +15,6 @@ mkdir -p "$STATE_DIR"; chmod 0700 "$STATE_DIR"
 
 codex_bin() { if [[ -n "$TOOL_BIN_DIR" && -x "${TOOL_BIN_DIR}/codex" ]]; then printf '%s' "${TOOL_BIN_DIR}/codex"; else command -v codex; fi; }
 
-scrub_stdin() {
-  local sf="${1:-}"
-  [[ -z "$sf" || ! -s "$sf" ]] && { cat; return 0; }
-  awk -v sf="$sf" '
-    BEGIN { while ((getline s < sf) > 0) if (length(s) > 0) pats[++n] = s; close(sf) }
-    { line = $0; for (i = 1; i <= n; i++) { p = pats[i]; pl = length(p); o = ""; while ((k = index(line, p)) > 0) { o = o substr(line, 1, k - 1) "[REDACTED]"; line = substr(line, k + pl) } line = o line } print line }
-  '
-}
-
 write_codex_profile() {
   local codex_home="$1" ws="$2" ctrl="$3" bin_path="$4"
   local ws_real ctrl_real bin_real
@@ -62,7 +53,7 @@ record_and_exit() {
   local attempt_dir="$1" slot="$2" valid="$3" cat="$4" raw_reason="$5" sf="${6:-}" report_file="${7:-}"
   mkdir -p "$attempt_dir"
   local clean_reason report_json="null"
-  clean_reason="$(printf '%s' "$raw_reason" | tr '\r\n' '  ' | scrub_stdin "$sf" | head -c 500)"
+  clean_reason="$(printf '%s' "$raw_reason" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "${sf:-/dev/null}" | head -c 500)"
   [[ -n "$report_file" && -f "$report_file" ]] && report_json="$(cat "$report_file")"
   jq -n --argjson slot "$slot" --argjson valid "$valid" --arg cat "$cat" --arg reason "$clean_reason" --argjson rep "$report_json" \
     '{slot:$slot, provider:"codex", valid:$valid, category:$cat, reason:$reason, report:$rep}' > "${attempt_dir}/attempt.json"
@@ -174,7 +165,7 @@ APPARMOR
     NEEDS_REFRESH="${NEEDS_REFRESH:-false}"; SETTLE_CONFIRMED="${SETTLE_CONFIRMED:-false}"; SECRETS_FILE="${SECRETS_FILE:-}"
     if [[ "$NEEDS_REFRESH" == "true" && "$SETTLE_CONFIRMED" != "true" ]]; then
       raw_err="$(cat "${STATE_DIR}/preflight-error.txt" "${STATE_DIR}/auth-error.txt" 2>/dev/null || printf 'keepalive refresh did not settle')"
-      clean_err="$(printf '%s' "$raw_err" | tr '\r\n' '  ' | scrub_stdin "$SECRETS_FILE" | head -c 300)"
+      clean_err="$(printf '%s' "$raw_err" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "${SECRETS_FILE:-/dev/null}" | head -c 300)"
       printf '::warning::Codex keepalive refresh failed without blocking Claude handoff: %s\n' "$clean_err"
       if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '### Codex Keepalive\n\n- Refresh unconfirmed: %s\n' "$clean_err" >> "$GITHUB_STEP_SUMMARY"; fi
     fi

@@ -2,8 +2,8 @@
 """Pure-data deterministic logic for the judged-release shared workflow.
 
 Stdlib-only, zero-subprocess, zero-network helper invoked by
-scripts/judged-release/*.sh across five subcommands: semver, export-tree,
-validate-report, verify-auth-chain, and assemble-notes.
+scripts/judged-release/*.sh across six subcommands: semver, export-tree,
+validate-report, verify-auth-chain, assemble-notes, and scrub.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class Command(StrEnum):
     VALIDATE_REPORT = "validate-report"
     VERIFY_AUTH_CHAIN = "verify-auth-chain"
     ASSEMBLE_NOTES = "assemble-notes"
+    SCRUB = "scrub"
 
 
 class Operation(StrEnum):
@@ -265,7 +266,7 @@ def _parse_iso_utc(raw: str, label: str) -> datetime:
 
 
 def _load_secrets(path: Path | None) -> list[str]:
-    if path is None or not path.exists():
+    if path is None or not path.is_file():
         return []
     return [ln for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln]
 
@@ -769,12 +770,24 @@ def _cmd_assemble_notes(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_scrub(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="judge_logic.py scrub")
+    p.add_argument("--secrets-file", type=Path)
+    a = p.parse_args(argv)
+    text = sys.stdin.read()
+    for secret in sorted(_load_secrets(a.secrets_file), key=len, reverse=True):
+        text = text.replace(secret, "[REDACTED]")
+    sys.stdout.write(text)
+    return 0
+
+
 COMMANDS: dict[Command, Callable[[list[str]], int]] = {
     Command.SEMVER: _cmd_semver,
     Command.EXPORT_TREE: _cmd_export_tree,
     Command.VALIDATE_REPORT: _cmd_validate_report,
     Command.VERIFY_AUTH_CHAIN: _cmd_verify_auth_chain,
     Command.ASSEMBLE_NOTES: _cmd_assemble_notes,
+    Command.SCRUB: _cmd_scrub,
 }
 
 

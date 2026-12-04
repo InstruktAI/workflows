@@ -27,18 +27,10 @@ if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]]; then
   printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN" >> "$secrets_file"
 fi
 
-scrub_stdin() {
-  [[ ! -s "$secrets_file" ]] && { cat; return 0; }
-  awk -v sf="$secrets_file" '
-    BEGIN { while ((getline s < sf) > 0) if (length(s) > 0) pats[++n] = s; close(sf) }
-    { line = $0; for (i = 1; i <= n; i++) { p = pats[i]; pl = length(p); o = ""; while ((k = index(line, p)) > 0) { o = o substr(line, 1, k - 1) "[REDACTED]"; line = substr(line, k + pl) } line = o line } print line }
-  '
-}
-
 record_and_exit() {
   local valid="$1" category="$2" raw_reason="$3" report_file="${4:-}"
   local clean_reason report_json="null"
-  clean_reason="$(printf '%s' "$raw_reason" | tr '\r\n' '  ' | scrub_stdin | head -c 500)"
+  clean_reason="$(printf '%s' "$raw_reason" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "$secrets_file" | head -c 500)"
   [[ -n "$report_file" && -f "$report_file" ]] && report_json="$(cat "$report_file")"
   jq -n --argjson slot "$SLOT" --argjson valid "$valid" --arg cat "$category" --arg reason "$clean_reason" --argjson rep "$report_json" \
     '{slot: $slot, provider: "claude", valid: $valid, category: $cat, reason: $reason, report: $rep}' > "${ATTEMPT_DIR}/attempt.json"
