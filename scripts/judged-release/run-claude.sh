@@ -7,7 +7,6 @@ EVIDENCE_DIR="${EVIDENCE_DIR:?}"
 ATTEMPT_DIR="${ATTEMPT_DIR:?}"
 TOOL_BIN_DIR="${TOOL_BIN_DIR:?}"
 AI_TASK="${AI_TASK:?}"
-SLOT="${SLOT:?}"
 CLAUDE_MODEL="${CLAUDE_MODEL:-}"
 CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}"
 MAX_TURNS="${MAX_TURNS:-25}"
@@ -27,15 +26,34 @@ if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]]; then
   printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN" >> "$secrets_file"
 fi
 
+scrub_stdin() {
+  awk -v sf="$secrets_file" '
+    BEGIN { n = 0; while ((getline s < sf) > 0) if (length(s) > 0) sec[++n] = s; close(sf) }
+    {
+      line = $0
+      for (i = 1; i <= n; i++) {
+        s = sec[i]; sl = length(s)
+        while ((p = index(line, s)) > 0) line = substr(line, 1, p - 1) "[REDACTED]" substr(line, p + sl)
+      }
+      print substr(line, 1, 500)
+    }
+  '
+}
+
 record_and_exit() {
   local valid="$1" category="$2" raw_reason="$3" report_file="${4:-}"
   local clean_reason report_json="null"
-  clean_reason="$(printf '%s' "$raw_reason" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "$secrets_file" | head -c 500)"
-  [[ -n "$report_file" && -f "$report_file" ]] && report_json="$(cat "$report_file")"
-  jq -n --argjson slot "$SLOT" --argjson valid "$valid" --arg cat "$category" --arg reason "$clean_reason" --argjson rep "$report_json" \
-    '{slot: $slot, provider: "claude", valid: $valid, category: $cat, reason: $reason, report: $rep}' > "${ATTEMPT_DIR}/attempt.json"
+  clean_reason="$({ printf '%s' "$raw_reason" | tr '\r\n' '  '; printf '\n'; } | scrub_stdin)"
+  if [[ -n "$report_file" && -f "$report_file" ]]; then
+    report_json="$(cat "$report_file")"
+  fi
+  jq -n --argjson valid "$valid" --arg cat "$category" --arg reason "$clean_reason" --argjson rep "$report_json" \
+    '{valid: $valid, category: $cat, reason: $reason, report: $rep}' > "${ATTEMPT_DIR}/attempt.json"
   printf 'valid=%s\n' "$valid" >> "$GITHUB_OUTPUT"
-  [[ "$valid" == "true" ]] && exit 0 || exit 1
+  if [[ "$valid" == "true" ]]; then
+    exit 0
+  fi
+  exit 1
 }
 
 verify_manifest() {
@@ -47,9 +65,15 @@ verify_manifest() {
   fi
 }
 
-verify_manifest || record_and_exit false bundle-invalid "evidence MANIFEST.sha256 verification failed"
-[[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]] || record_and_exit false missing-credentials "CLAUDE_CODE_OAUTH_TOKEN is not configured"
-[[ -x "${TOOL_BIN_DIR}/claude" ]] || record_and_exit false execution-failed "pinned claude binary is not installed"
+if ! verify_manifest; then
+  record_and_exit false bundle-invalid "evidence MANIFEST.sha256 verification failed"
+fi
+if [[ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]]; then
+  record_and_exit false missing-credentials "CLAUDE_CODE_OAUTH_TOKEN is not configured"
+fi
+if [[ ! -x "${TOOL_BIN_DIR}/claude" ]]; then
+  record_and_exit false execution-failed "pinned claude binary is not installed"
+fi
 
 schema_content="$(cat "${EVIDENCE_DIR}/schema.json")"
 claude_args=(
@@ -59,13 +83,16 @@ claude_args=(
   --permission-mode dontAsk --permission-prompts none --no-session-persistence
   --max-turns "$MAX_TURNS" --output-format json --json-schema "$schema_content"
 )
-[[ -n "$CLAUDE_MODEL" ]] && claude_args+=(--model "$CLAUDE_MODEL")
+if [[ -n "$CLAUDE_MODEL" ]]; then
+  claude_args+=(--model "$CLAUDE_MODEL")
+fi
 
 mkdir -p "${work}/home" "${work}/tmp"
 chmod 0700 "${work}/home" "${work}/tmp"
 stdout_file="${work}/claude.stdout"
 stderr_file="${work}/claude.stderr"
-: > "$stdout_file"; : > "$stderr_file"
+: > "$stdout_file"
+: > "$stderr_file"
 chmod 0600 "$stdout_file" "$stderr_file"
 
 # Minimal env -i allowlist: omits ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GITHUB_TOKEN, and runner tokens.
@@ -73,8 +100,12 @@ env_args=(
   "HOME=${work}/home" "PATH=${TOOL_BIN_DIR}:/usr/bin:/bin" "TMPDIR=${work}/tmp"
   "LANG=C.UTF-8" "LC_ALL=C.UTF-8" "CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN}"
 )
-[[ -n "${SSL_CERT_FILE:-}" ]] && env_args+=("SSL_CERT_FILE=${SSL_CERT_FILE}")
-[[ -n "${SSL_CERT_DIR:-}" ]] && env_args+=("SSL_CERT_DIR=${SSL_CERT_DIR}")
+if [[ -n "${SSL_CERT_FILE:-}" ]]; then
+  env_args+=("SSL_CERT_FILE=${SSL_CERT_FILE}")
+fi
+if [[ -n "${SSL_CERT_DIR:-}" ]]; then
+  env_args+=("SSL_CERT_DIR=${SSL_CERT_DIR}")
+fi
 
 rc=0
 if command -v timeout >/dev/null 2>&1; then
@@ -83,13 +114,19 @@ else
   (cd "$EVIDENCE_DIR" && env -i "${env_args[@]}" "${TOOL_BIN_DIR}/claude" "${claude_args[@]}" < "${EVIDENCE_DIR}/prompt.md" > "$stdout_file" 2> "$stderr_file") || rc=$?
 fi
 
-[[ "$rc" -eq 124 ]] && record_and_exit false timeout "claude timed out after ${TIMEOUT_SECS}s"
+if [[ "$rc" -eq 124 ]]; then
+  record_and_exit false timeout "claude timed out after ${TIMEOUT_SECS}s"
+fi
 if [[ "$rc" -ne 0 ]]; then
   err_hint="$(head -c 400 "$stderr_file" 2>/dev/null || true)"
-  [[ -z "$err_hint" ]] && err_hint="$(jq -r '.result // .error // empty' "$stdout_file" 2>/dev/null || true)"
+  if [[ -z "$err_hint" ]]; then
+    err_hint="$(jq -r '.result // .error // empty' "$stdout_file" 2>/dev/null || true)"
+  fi
   record_and_exit false execution-failed "claude exited ${rc}: ${err_hint:-execution error}"
 fi
-jq -e 'type == "object"' "$stdout_file" >/dev/null 2>&1 || record_and_exit false invalid-report "claude stdout was not a JSON object"
+if ! jq -e 'type == "object"' "$stdout_file" >/dev/null 2>&1; then
+  record_and_exit false invalid-report "claude stdout was not a JSON object"
+fi
 if jq -e '.is_error == true' "$stdout_file" >/dev/null 2>&1; then
   record_and_exit false cli-error "$(jq -r '.result // .error // "claude returned is_error=true"' "$stdout_file" 2>/dev/null || printf 'claude returned is_error=true')"
 fi
@@ -99,7 +136,8 @@ fi
 
 raw_report="${work}/raw-report.json"
 valid_report="${work}/valid-report.json"
-: > "$raw_report"; chmod 0600 "$raw_report"
+: > "$raw_report"
+chmod 0600 "$raw_report"
 jq '.structured_output' "$stdout_file" > "$raw_report"
 if ! python3 -I "${SCRIPTS_DIR}/judge_logic.py" validate-report --kind "$AI_TASK" --report-json "$raw_report" --secrets-file "$secrets_file" --out "$valid_report" >/dev/null 2> "${work}/val.stderr"; then
   record_and_exit false invalid-report "$(cat "${work}/val.stderr")"
