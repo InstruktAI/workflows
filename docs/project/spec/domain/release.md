@@ -1,5 +1,5 @@
 ---
-description: Canonical domain specification for the workflows release bounded context — trusted default-branch admission, read-only AI change judgment, provider failover, deterministic SemVer stepping, Codex saved-login stream, and same-run handoff.
+description: Canonical domain specification for the workflows release bounded context — trusted default-branch admission, mandatory explicit version/summary pairing, read-only Claude change judgment and mandatory summarization, deterministic SemVer stepping, and same-run handoff.
 delivered_by:
   - intelligence-operated-release
 ---
@@ -9,13 +9,14 @@ delivered_by:
 ## What it is
 
 The `release` bounded context owns reusable, intelligence-operated release
-decisioning for consuming projects: admitting trusted default-branch runs,
-evaluating actual changes with read-only AI judges across ordered failover
-providers, maintaining a consuming project's serialized Codex saved-login
-stream, calculating the next version, and handing the decision and release
-notes to the consuming project within the same run. Consuming projects retain
-trigger scheduling, prior CI verification, run serialization, environment and
-secret governance, build, publication, and completed-release recording under
+decisioning for consuming projects: admitting trusted default-branch runs and
+paired explicit-release requests fail-closed, evaluating actual changes and
+writing mandatory user-facing summaries via Claude on subscription auth,
+calculating the next semantic version deterministically, and handing the
+decision, captured commit, and complete release notes to the consuming project
+within the same run. Consuming projects retain trigger scheduling, prior CI
+verification, run serialization, passing the Claude subscription token, build,
+publication, and completed-release recording under
 `sdlc/policy/ci-pipeline-conventions`.
 
 ## Canonical fields
@@ -24,79 +25,41 @@ secret governance, build, publication, and completed-release recording under
 
 #### ReleaseRun
 
-- **Root entity:** `ReleaseRun` — one release, dry-run, or Codex login-seeding
-  invocation for a consuming project.
-- **Contained entities and value objects:** `AdmissionVerdict` (trusted trigger
-  and default-branch match plus captured commit), `BaselineSnapshot` (latest
-  completed release and all recorded versions), `EvidenceBundle` (immutable
-  read-only export of the captured commit, changed baseline files, commit log,
-  bounded diffs, prompt, and schema), `ProviderAttempt` (ordered slot,
-  provider, outcome, failure category, sanitized reason, and optional validated
-  report), `VersionDecision` (resolution mode, classification, decided version,
-  prefixed tag), and `ReleaseHandoff` (unbounded release notes, bounded release
-  body, and dry-run signal).
+- **Root entity:** `ReleaseRun` — one automatic judged release, automatic first
+  release, explicit version-and-summary release, or dry-run invocation for a
+  consuming project.
+- **Contained entities and value objects:** `AdmissionVerdict` (trusted trigger,
+  default-branch match, captured commit, and explicit `version`/`summary` pair
+  validation), `BaselineSnapshot` (latest completed release and all recorded
+  versions), `EvidenceBundle` (immutable read-only gitless export of the
+  captured commit, changed baseline files, commit log, bounded diffs, prompt,
+  and schema), `JudgeAttempt` (Claude execution outcome, failure category,
+  sanitized reason, and optional validated report), `VersionDecision`
+  (resolution mode, classification, decided version, prefixed tag), and
+  `ReleaseHandoff` (unbounded full release notes, bounded release body, and
+  dry-run signal).
 - **Invariants:**
-  - Every invocation passes `AdmissionVerdict` fail-closed before accessing
-    protected environments, saved credentials, or AI providers.
+  - Every invocation passes `AdmissionVerdict` fail-closed before repository
+    checkout, credential access, or Claude invocation, rejecting untrusted
+    triggers, non-default refs, malformed inputs, or an unpaired explicit
+    `version` or `summary` immediately with a visible error naming the rejected
+    or missing input.
   - The captured commit is fixed at run start and never advances to newer
     default-branch commits.
-  - Behavioral rules for zero-commit short-circuiting, valid complete judgments,
-    terminal `none` classification, SemVer stepping (including `< 1.0.0` and
-    `1.0.0` promotion), non-judged first-release/stated-version summary
-    degradation, and credential non-disclosure follow
-    `project/workflows/spec/feature/release/judged-release`.
-  - Input precedence across stated version, first-release declared version, and
-    existing baselines is total and deterministic, as defined in
-    `project/workflows/design/architecture/judged-release`.
+  - Behavioral rules for zero-commit short-circuiting, valid complete Claude
+    judgments, terminal `none` classification, SemVer stepping (including
+    `< 1.0.0` and `1.0.0` promotion), mandatory user-facing summaries on every
+    handed-over release (zero summary-less degradation on automatic or explicit
+    paths), explicit `version` + `summary` Claude bypass, and credential
+    non-disclosure follow `project/workflows/spec/feature/release/judged-release`.
+  - Input precedence across paired explicit `version`/`summary`, first-release
+    declared version, and existing baselines is total and deterministic, as
+    defined in `project/workflows/design/architecture/judged-release`.
 - **Identifier:** `(repository, run_id, run_attempt)`.
 - **Lifecycle:** Created at invocation entry, admitted by `AdmissionVerdict`,
-  routed either to login seeding or to capture → ordered provider attempts →
-  decision/handoff (plus optional Codex login keepalive), and finalized with
-  immutable handoff outputs.
-
-#### CodexAuthStream
-
-- **Root entity:** `CodexAuthStream` — the single serialized, encrypted Codex
-  subscription-login stream maintained for one consuming project's release
-  workflow.
-- **Contained entities and value objects:** `AuthRecord` (lifecycle phase,
-  monotonic generation, verified producer provenance, predecessor link,
-  pre-execution checkpoint reference, refresh timestamp, and reseed marker) and
-  `EncryptedLogin` (authenticated ciphertext of the saved login bound to the
-  active protection key).
-- **Invariants:**
-  - Persisted login material is authenticated-encrypted before storage;
-    plaintext never enters workflow inputs, run metadata, logs, or public
-    outputs.
-  - Every stored record passes producer provenance and integrity verification
-    against the consuming project's default-branch release workflow and active
-    protection key before restoration; expired records are never downloaded.
-  - Every execution records a durable pre-execution checkpoint before invoking
-    Codex and settles any valid post-run login after exit; any unsettled
-    pre-execution checkpoint at or after the latest verified reseed boundary
-    halts restoration fail-closed until an explicit reseed establishes a new
-    recovery boundary.
-  - Durable settlement of post-run login state and stream freshness are
-    distinct: unconditional post-run settlement closes the checkpoint chain and
-    preserves any rotated credential regardless of Codex execution outcome,
-    while stream freshness advances only on seeding, reseeding, or a confirmed
-    successful Codex execution (failed or timed-out executions carry forward
-    the predecessor's freshness timestamp).
-  - A Codex report is eligible for release or summary consumption only after
-    post-run settlement is confirmed.
-  - Initial seeding refuses to overwrite a live, provenance-verified stream;
-    explicit reseeding succeeds over live, expired-only, or empty history and
-    advances the generation monotonically.
-  - When Codex is configured behind Claude, `CodexAuthStream`'s owner evaluates
-    stream freshness on runs where Claude judged and Codex did not run,
-    refreshing the login once it reaches the internal keepalive threshold and
-    surfacing any failed or unsettled refresh visibly without blocking Claude's
-    release handoff.
-  - Claude-only configurations neither require nor evaluate `CodexAuthStream`.
-- **Identifier:** `(repository, workflow_path)`.
-- **Lifecycle:** Initialized by seeding, advanced monotonically on each Codex
-  judgment or keepalive (pre-execution checkpoint → settled), and reset after
-  expiry, revocation, or an unsettled failure by explicit reseeding.
+  captured at the triggering commit, optionally judged or summarized by Claude
+  on automatic runs (bypassed on `no-change` and paired explicit-version runs),
+  and finalized with immutable handoff outputs.
 
 ### Domain events emitted
 
@@ -117,19 +80,17 @@ workflow.
   release recorded by the consuming project whose tag resolves to a commit in
   repository history.
 - **Trusted default-branch trigger:** A non-external repository trigger
-  executing directly on the consuming repository's default branch, admitted
-  by the allowlist owned by `scripts/judged-release/guard.sh`.
-- **Judgment report:** The schema-validated structured decision returned on a
-  judged run (`project/workflows/design/architecture/judged-release`).
-- **Summary report:** The schema-validated optional summary returned on a
-  non-judged run (`project/workflows/design/architecture/judged-release`).
-- **Provider slot:** One ordered execution position in the caller's configured
-  failover sequence.
-- **Codex auth stream:** The single serialized, encrypted chain of seeded,
-  pre-execution checkpoint, and settled login states owned by this context for
-  one consuming release workflow.
-- **Auth keepalive:** A serialized Codex login refresh owned by
-  `CodexAuthStream` that keeps cold fallback usable across Claude-judged runs.
+  executing directly on the consuming repository's default branch, as
+  enumerated in `project/workflows/design/architecture/judged-release`.
+- **Stated version and summary pair:** A caller-supplied explicit stable
+  semantic version paired with a non-blank user-facing summary that bypasses
+  Claude and hands over a complete release in the same run.
+- **Judgment report:** The schema-validated structured decision and mandatory
+  releasing summary returned by Claude on an automatic judged run
+  (`project/workflows/design/architecture/judged-release`).
+- **Summary report:** The schema-validated mandatory user-facing summary
+  returned by Claude on an automatic first release
+  (`project/workflows/design/architecture/judged-release`).
 - **Release handoff:** The typed workflow outputs and immutable notes bundle
   delivered to downstream caller jobs in the same run
   (`project/workflows/design/architecture/judged-release`).
@@ -137,29 +98,23 @@ workflow.
 ## Ownership boundary
 
 - **Owns:**
-  - Trusted default-branch admission rules and fail-closed refusal.
+  - Trusted default-branch admission, input allowlists, and fail-fast mandatory
+    `version`/`summary` pair enforcement.
   - Triggering-commit capture, completed-release baseline resolution, total
     version-input precedence, and zero-commit short-circuiting.
   - Immutable read-only evidence bundling, prompt-injection framing, and
-    read-only provider tool confinement.
+    read-only Claude repository-tool confinement on subscription auth.
   - Structural validation of judgment and summary reports
-    (`general/principle/intelligence-boundaries`).
-  - Ordered provider failover across Claude and Codex and visible sanitized
-    per-attempt diagnostics.
-  - `CodexAuthStream` encryption, provenance verification, pre-execution
-    checkpointing and settlement, seed/reseed intake, and cold-fallback
-    keepalive.
+    (`general/principle/intelligence-boundaries`) and visible sanitized failure
+    reporting without credential disclosure.
   - Deterministic SemVer calculation, monotonicity/anti-duplicate checks,
-    complete commit-list release-notes assembly, exact-secret non-disclosure,
-    and unbounded handoff transport.
+    mandatory-summary complete commit-list release-notes assembly, exact-secret
+    non-disclosure, and unbounded/bounded handoff transport.
 - **Does not own:**
   - Consuming-project trigger selection (within trusted default-branch
     triggers), prior CI checks, or PR admission (consuming project).
-  - Run serialization (`concurrency`) configuration (consuming project).
-  - Consuming-repository environment deployment branch policies, default-branch
-    review governance, optional custom deployment protection rules, and passing
-    only the named secrets required for the configured providers (consuming
-    project).
+  - Run serialization (`concurrency`) configuration and passing the named
+    Claude subscription token secret (consuming project).
   - Manifest version declaration/mutation, build, packaging, installer proof,
     publication, dry-run suppression, and completed-release recording
     (consuming project).
@@ -181,12 +136,12 @@ This context emits no platform events.
 
 ## Use cases
 
-- [project/workflows/spec/feature/release/judged-release](../feature/release/judged-release.md) — Shared default-branch release workflow with read-only AI judgment, ordered Claude/Codex failover, workflow-owned Codex login lifecycle, deterministic SemVer stepping, and same-run handoff.
+- [project/workflows/spec/feature/release/judged-release](../feature/release/judged-release.md) — Shared default-branch release workflow with read-only Claude judgment, mandatory user-facing summaries, explicit version-and-summary dispatch, deterministic SemVer stepping, and same-run handoff.
 
 ## Governing designs and decisions
 
-- [project/workflows/design/architecture/judged-release](../../design/architecture/judged-release.md) — Workflow job graph, wire contracts, fail-closed admission guard, read-only native-CLI provider confinement, pinned binary caching, Codex encrypted-artifact state machine and keepalive, and unbounded notes transport.
-- [project/workflows/policy/reliability-checklist](../../policy/reliability-checklist.md) — Event-path compatibility verification across every trigger able to invoke the workflow (`schedule`, `push`, `workflow_dispatch`).
+- [project/workflows/design/architecture/judged-release](../../design/architecture/judged-release.md) — 4-job Claude-only workflow topology, fail-fast admission and version/summary pairing, read-only native-CLI confinement, pinned binary caching, mandatory-summary failure handling, and unbounded/bounded notes handoff.
+- [project/workflows/policy/reliability-checklist](../../policy/reliability-checklist.md) — Event-path and event-sender compatibility verification across every trigger and sender identity able to invoke the workflow.
 
 ## Context map position
 
@@ -204,28 +159,16 @@ This context emits no platform events.
 
 ## Allowed values
 
-Workflow input and output declarations live in
-`.github/workflows/judged-release.yml`. Admission allowlists live in
-`scripts/judged-release/guard.sh`, and closed state types live in
-`scripts/judged-release/judge_logic.py`. Classification and provider semantics
-are owned by
-`project/workflows/spec/feature/release/judged-release`.
+Closed input, output, and mode enumerations are owned by the executable
+declarations named in `project/workflows/design/architecture/judged-release`;
+classification values and sole provider (Claude on subscription auth) are owned
+by `project/workflows/spec/feature/release/judged-release`.
 
 ## Known caveats
 
-- Standard GitHub Actions environments enforce branch/tag deployment policies
-  natively, not workflow-filename restrictions; workflow-exclusive access to
-  the Codex protection environment across workflows committed to the default
-  branch relies on default-branch protection and review governance in the
-  consuming repository unless the consumer additionally attaches a custom
-  deployment protection rule GitHub App.
-- If a GitHub Actions environment protection rule rejects the Codex keepalive
-  job before job steps execute, that rejection occurs outside step-level
-  error handling; keepalive runs only on default-branch runs where Claude
-  judged and the consumer's Codex environment admits the default branch.
-- Codex subscription-auth refresh tokens have no vendor-guaranteed indefinite
-  inactivity lifetime; cold-fallback keepalive executes only on Claude-judged
-  runs and requires explicit reseeding if a repository remains idle past token
-  or artifact expiry.
+- Claude CI quota exhaustion or service unavailability fails automatic runs
+  cleanly without handing over a version or a summary-less release; a
+  maintainer or local AI can dispatch a complete release via the paired
+  explicit `version` and `summary` path without invoking Claude.
 - Model classification limits are governed by
   `project/workflows/spec/feature/release/judged-release`.
