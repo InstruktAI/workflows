@@ -1,0 +1,483 @@
+name: judged-release
+
+# Intelligence-operated release decisioning: fail-closed default-branch guard,
+# pinned commit capture, read-only native-CLI judging, ordered Claude/Codex
+# failover, encrypted CodexAuthStream with keepalive, SemVer stepping, handoff.
+
+on:
+  workflow_call:
+    inputs:
+      operation: { description: 'release, dry-run, seed, or reseed', type: string, default: 'release' }
+      version: { description: 'Optional explicit stable SemVer (X.Y.Z or <tag-prefix>X.Y.Z)', type: string, default: '' }
+      initial-version: { description: 'Declared stable SemVer (X.Y.Z) for first release when version is empty', type: string, default: '' }
+      providers: { description: 'Ordered comma-separated providers from {claude, codex}', type: string, default: 'claude,codex' }
+      codex-environment: { description: 'Protected GitHub Environment holding Codex secrets', type: string, default: 'codex-release' }
+      tag-prefix: { description: 'Git-tag-safe prefix for completed releases and tag output', type: string, default: 'v' }
+      claude-model: { description: 'Optional Claude model identifier override', type: string, default: '' }
+      codex-model: { description: 'Optional Codex model identifier override', type: string, default: '' }
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: { description: 'Long-lived Claude subscription OAuth token', required: false }
+      CODEX_AUTH_AGE_IDENTITY: { description: 'age X25519 private identity stored in codex-environment', required: false }
+      CODEX_AUTH_SEED: { description: 'Initial/replacement Codex auth.json in codex-environment (seed/reseed only)', required: false }
+    outputs:
+      released:
+        value: ${{ jobs.decide.outputs.released || jobs.seed-codex.outputs.released || 'false' }}
+      version:
+        value: ${{ jobs.decide.outputs.version || '' }}
+      tag:
+        value: ${{ jobs.decide.outputs.tag || '' }}
+      commit:
+        value: ${{ jobs.guard.outputs.captured_sha || '' }}
+      dry-run:
+        value: ${{ jobs.decide.outputs.dry_run || jobs.seed-codex.outputs.dry_run || 'false' }}
+      decision-mode:
+        value: ${{ jobs.decide.outputs.decision_mode || jobs.seed-codex.outputs.decision_mode || '' }}
+      classification:
+        value: ${{ jobs.decide.outputs.classification || '' }}
+      provider:
+        value: ${{ jobs.decide.outputs.provider || '' }}
+      baseline-version:
+        value: ${{ jobs.decide.outputs.baseline_version || '' }}
+      baseline-commit:
+        value: ${{ jobs.decide.outputs.baseline_commit || '' }}
+      notes-artifact:
+        value: ${{ jobs.decide.outputs.notes_artifact || '' }}
+      notes-truncated-for-github-release:
+        value: ${{ jobs.decide.outputs.notes_truncated_for_github_release || jobs.seed-codex.outputs.notes_truncated_for_github_release || 'false' }}
+
+permissions: {}
+
+jobs:
+  guard:
+    name: admission guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read }
+    outputs:
+      captured_sha: ${{ steps.guard.outputs.captured_sha }}
+      default_branch: ${{ steps.guard.outputs.default_branch }}
+      operation: ${{ steps.guard.outputs.operation }}
+      provider_1: ${{ steps.guard.outputs.provider_1 }}
+      provider_2: ${{ steps.guard.outputs.provider_2 }}
+      codex_configured: ${{ steps.guard.outputs.codex_configured }}
+      tag_prefix: ${{ steps.guard.outputs.tag_prefix }}
+      codex_environment: ${{ steps.guard.outputs.codex_environment }}
+      claude_model: ${{ steps.guard.outputs.claude_model }}
+      codex_model: ${{ steps.guard.outputs.codex_model }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - id: guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          OPERATION: ${{ inputs.operation }}
+          PROVIDERS: ${{ inputs.providers }}
+          CODEX_ENVIRONMENT: ${{ inputs.codex-environment }}
+          CLAUDE_MODEL: ${{ inputs.claude-model }}
+          CODEX_MODEL: ${{ inputs.codex-model }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+        run: .judged-release/scripts/judged-release/guard.sh
+
+  seed-codex:
+    name: seed codex auth
+    needs: [guard]
+    if: needs.guard.outputs.operation == 'seed' || needs.guard.outputs.operation == 'reseed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.codex-environment || 'codex-release' }}
+    permissions: { contents: read, actions: read }
+    env:
+      SCRIPTS_DIR: .judged-release/scripts/judged-release
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      OPERATION: ${{ needs.guard.outputs.operation }}
+      DEFAULT_BRANCH: ${{ needs.guard.outputs.default_branch }}
+      EVENT_NAME: ${{ github.event_name }}
+      CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+    outputs:
+      released: ${{ steps.seed.outputs.released }}
+      dry_run: ${{ steps.seed.outputs.dry_run }}
+      decision_mode: ${{ steps.seed.outputs.decision_mode }}
+      notes_truncated_for_github_release: ${{ steps.seed.outputs.notes_truncated_for_github_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/age", key: age-linux-x64-v1.4.0-63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/age", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh age
+      - id: seed
+        env:
+          TOOL_BIN_DIR: ${{ runner.temp }}/tool-bin
+          STAGE_DIR: ${{ runner.temp }}/seed-stage
+          CODEX_AUTH_AGE_IDENTITY: ${{ secrets.CODEX_AUTH_AGE_IDENTITY }}
+          CODEX_AUTH_SEED: ${{ secrets.CODEX_AUTH_SEED }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .judged-release/scripts/judged-release/codex-auth.sh seed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.seed.outputs.artifact_name }}", path: "${{ runner.temp }}/seed-stage", retention-days: 90, if-no-files-found: error }
+      - id: confirm
+        env: { ARTIFACT_NAME: "${{ steps.seed.outputs.artifact_name }}", GENERATION: "${{ steps.seed.outputs.generation }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+
+  capture:
+    name: capture baseline and evidence
+    needs: [guard]
+    if: needs.guard.outputs.operation == 'release' || needs.guard.outputs.operation == 'dry-run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read }
+    outputs:
+      decision_mode: ${{ steps.capture.outputs.decision_mode }}
+      ai_task: ${{ steps.capture.outputs.ai_task }}
+      baseline_version: ${{ steps.capture.outputs.baseline_version }}
+      baseline_commit: ${{ steps.capture.outputs.baseline_commit }}
+      declared_version: ${{ steps.capture.outputs.declared_version }}
+      stated_version: ${{ steps.capture.outputs.stated_version }}
+      commit_count: ${{ steps.capture.outputs.commit_count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ needs.guard.outputs.captured_sha }}", path: src, fetch-depth: 0, persist-credentials: false }
+      - id: capture
+        env:
+          REPO_DIR: src
+          SCRIPTS_DIR: .judged-release/scripts/judged-release
+          OUT_DIR: ${{ runner.temp }}/evidence
+          REPO: ${{ github.repository }}
+          CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+          TAG_PREFIX: ${{ needs.guard.outputs.tag_prefix }}
+          VERSION_INPUT: ${{ inputs.version }}
+          INITIAL_VERSION_INPUT: ${{ inputs.initial-version }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .judged-release/scripts/judged-release/capture.sh
+      - if: steps.capture.outputs.ai_task != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/evidence", include-hidden-files: true, retention-days: 7, if-no-files-found: error }
+
+  judge-slot1-claude:
+    name: judge slot 1 (claude)
+    needs: [guard, capture]
+    if: needs.capture.outputs.ai_task != 'none' && needs.guard.outputs.provider_1 == 'claude'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    permissions: { contents: read }
+    outputs: { valid: "${{ steps.run.outputs.valid || 'false' }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/evidence" }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/claude", key: claude-linux-x64-2.1.332-a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026 }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/claude", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh claude
+      - id: run
+        env:
+          SCRIPTS_DIR: .judged-release/scripts/judged-release
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          ATTEMPT_DIR: ${{ runner.temp }}/attempt
+          TOOL_BIN_DIR: ${{ runner.temp }}/tool-bin
+          AI_TASK: ${{ needs.capture.outputs.ai_task }}
+          SLOT: '1'
+          CLAUDE_MODEL: ${{ needs.guard.outputs.claude_model }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          TIMEOUT_SECS: '720'
+        run: .judged-release/scripts/judged-release/run-claude.sh
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "judged-release-attempt-slot1-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/attempt", retention-days: 7, if-no-files-found: ignore }
+
+  judge-slot1-codex:
+    name: judge slot 1 (codex)
+    needs: [guard, capture]
+    if: needs.capture.outputs.ai_task != 'none' && needs.guard.outputs.provider_1 == 'codex'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    environment: ${{ inputs.codex-environment || 'codex-release' }}
+    permissions: { contents: read, actions: read }
+    env:
+      SCRIPTS_DIR: .judged-release/scripts/judged-release
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      DEFAULT_BRANCH: ${{ needs.guard.outputs.default_branch }}
+      EVENT_NAME: ${{ github.event_name }}
+      CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+    outputs: { valid: "${{ steps.finalize.outputs.valid || 'false' }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/evidence" }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/age", key: age-linux-x64-v1.4.0-63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/age", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh age
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/codex", key: codex-linux-x64-rust-v0.174.0-f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1 }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/codex", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh codex
+      - id: preflight
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", STATE_DIR: "${{ runner.temp }}/ctrl/state", EVIDENCE_DIR: "${{ runner.temp }}/evidence" }
+        run: .judged-release/scripts/judged-release/run-codex.sh sandbox-preflight
+      - id: restore
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", BEGUN_STAGE_DIR: "${{ runner.temp }}/begun-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh restore-and-begin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.restore.outputs.begun_artifact_name }}", path: "${{ runner.temp }}/begun-stage", retention-days: 90, if-no-files-found: error }
+      - id: begun_confirm
+        env: { ARTIFACT_NAME: "${{ steps.restore.outputs.begun_artifact_name }}", GENERATION: "${{ steps.restore.outputs.generation }}", CONFIRM_OUT_JSON: "${{ runner.temp }}/ctrl/state/begin-confirmed.json", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      # Step-level secret isolation: no CODEX_AUTH_AGE_IDENTITY or GITHUB_TOKEN reaches codex exec.
+      - id: exec
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", EVIDENCE_DIR: "${{ runner.temp }}/evidence", CTRL_DIR: "${{ runner.temp }}/ctrl", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", CODEX_MODEL: "${{ needs.guard.outputs.codex_model }}", TIMEOUT_SECS: '720' }
+        run: .judged-release/scripts/judged-release/run-codex.sh exec-judge
+      - id: settle
+        if: always() && !cancelled() && steps.begun_confirm.outputs.confirmed == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", SETTLE_STAGE_DIR: "${{ runner.temp }}/settle-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh settle
+      - if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.settle.outputs.settle_artifact_name }}", path: "${{ runner.temp }}/settle-stage", retention-days: 90, if-no-files-found: error }
+      - id: settle_confirm
+        if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        env: { ARTIFACT_NAME: "${{ steps.settle.outputs.settle_artifact_name }}", GENERATION: "${{ steps.settle.outputs.generation }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      - id: finalize
+        if: always() && !cancelled()
+        env: { STATE_DIR: "${{ runner.temp }}/ctrl/state", ATTEMPT_DIR: "${{ runner.temp }}/attempt", SLOT: '1', AI_TASK: "${{ needs.capture.outputs.ai_task }}", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", SETTLE_CONFIRMED: "${{ steps.settle_confirm.outputs.confirmed || 'false' }}" }
+        run: .judged-release/scripts/judged-release/run-codex.sh finalize-attempt
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "judged-release-attempt-slot1-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/attempt", retention-days: 7, if-no-files-found: ignore }
+
+  judge-slot2-codex:
+    name: judge slot 2 (codex)
+    needs: [guard, capture, judge-slot1-claude]
+    if: always() && !cancelled() && needs.capture.result == 'success' && needs.capture.outputs.ai_task != 'none' && needs.guard.outputs.provider_2 == 'codex' && needs.judge-slot1-claude.result != 'skipped' && needs.judge-slot1-claude.outputs.valid != 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    environment: ${{ inputs.codex-environment || 'codex-release' }}
+    permissions: { contents: read, actions: read }
+    env:
+      SCRIPTS_DIR: .judged-release/scripts/judged-release
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      DEFAULT_BRANCH: ${{ needs.guard.outputs.default_branch }}
+      EVENT_NAME: ${{ github.event_name }}
+      CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+    outputs: { valid: "${{ steps.finalize.outputs.valid || 'false' }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/evidence" }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/age", key: age-linux-x64-v1.4.0-63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/age", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh age
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/codex", key: codex-linux-x64-rust-v0.174.0-f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1 }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/codex", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh codex
+      - id: preflight
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", STATE_DIR: "${{ runner.temp }}/ctrl/state", EVIDENCE_DIR: "${{ runner.temp }}/evidence" }
+        run: .judged-release/scripts/judged-release/run-codex.sh sandbox-preflight
+      - id: restore
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", BEGUN_STAGE_DIR: "${{ runner.temp }}/begun-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh restore-and-begin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.restore.outputs.begun_artifact_name }}", path: "${{ runner.temp }}/begun-stage", retention-days: 90, if-no-files-found: error }
+      - id: begun_confirm
+        env: { ARTIFACT_NAME: "${{ steps.restore.outputs.begun_artifact_name }}", GENERATION: "${{ steps.restore.outputs.generation }}", CONFIRM_OUT_JSON: "${{ runner.temp }}/ctrl/state/begin-confirmed.json", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      - id: exec
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", EVIDENCE_DIR: "${{ runner.temp }}/evidence", CTRL_DIR: "${{ runner.temp }}/ctrl", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", CODEX_MODEL: "${{ needs.guard.outputs.codex_model }}", TIMEOUT_SECS: '720' }
+        run: .judged-release/scripts/judged-release/run-codex.sh exec-judge
+      - id: settle
+        if: always() && !cancelled() && steps.begun_confirm.outputs.confirmed == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", SETTLE_STAGE_DIR: "${{ runner.temp }}/settle-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh settle
+      - if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.settle.outputs.settle_artifact_name }}", path: "${{ runner.temp }}/settle-stage", retention-days: 90, if-no-files-found: error }
+      - id: settle_confirm
+        if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        env: { ARTIFACT_NAME: "${{ steps.settle.outputs.settle_artifact_name }}", GENERATION: "${{ steps.settle.outputs.generation }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      - id: finalize
+        if: always() && !cancelled()
+        env: { STATE_DIR: "${{ runner.temp }}/ctrl/state", ATTEMPT_DIR: "${{ runner.temp }}/attempt", SLOT: '2', AI_TASK: "${{ needs.capture.outputs.ai_task }}", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", SETTLE_CONFIRMED: "${{ steps.settle_confirm.outputs.confirmed || 'false' }}" }
+        run: .judged-release/scripts/judged-release/run-codex.sh finalize-attempt
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "judged-release-attempt-slot2-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/attempt", retention-days: 7, if-no-files-found: ignore }
+
+  judge-slot2-claude:
+    name: judge slot 2 (claude)
+    needs: [guard, capture, judge-slot1-codex]
+    if: always() && !cancelled() && needs.capture.result == 'success' && needs.capture.outputs.ai_task != 'none' && needs.guard.outputs.provider_2 == 'claude' && needs.judge-slot1-codex.result != 'skipped' && needs.judge-slot1-codex.outputs.valid != 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    permissions: { contents: read }
+    outputs: { valid: "${{ steps.run.outputs.valid || 'false' }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/evidence" }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/claude", key: claude-linux-x64-2.1.332-a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026 }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/claude", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh claude
+      - id: run
+        env:
+          SCRIPTS_DIR: .judged-release/scripts/judged-release
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          ATTEMPT_DIR: ${{ runner.temp }}/attempt
+          TOOL_BIN_DIR: ${{ runner.temp }}/tool-bin
+          AI_TASK: ${{ needs.capture.outputs.ai_task }}
+          SLOT: '2'
+          CLAUDE_MODEL: ${{ needs.guard.outputs.claude_model }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          TIMEOUT_SECS: '720'
+        run: .judged-release/scripts/judged-release/run-claude.sh
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "judged-release-attempt-slot2-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/attempt", retention-days: 7, if-no-files-found: ignore }
+
+  keepalive-codex:
+    name: codex auth keepalive
+    needs: [guard, capture, judge-slot1-claude, judge-slot2-codex]
+    if: always() && !cancelled() && needs.capture.result == 'success' && needs.guard.outputs.codex_configured == 'true' && needs.guard.outputs.provider_1 == 'claude' && needs.capture.outputs.ai_task != 'none' && needs.judge-slot1-claude.outputs.valid == 'true' && needs.judge-slot2-codex.result == 'skipped'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    environment: ${{ inputs.codex-environment || 'codex-release' }}
+    permissions: { contents: read, actions: read }
+    env:
+      SCRIPTS_DIR: .judged-release/scripts/judged-release
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      DEFAULT_BRANCH: ${{ needs.guard.outputs.default_branch }}
+      EVENT_NAME: ${{ github.event_name }}
+      CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/age", key: age-linux-x64-v1.4.0-63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd }
+      - env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/age", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh age
+      - id: check_stream
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh check-stream
+      - if: steps.check_stream.outputs.needs_refresh == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: "${{ runner.temp }}/tool-cache/codex", key: codex-linux-x64-rust-v0.174.0-f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1 }
+      - if: steps.check_stream.outputs.needs_refresh == 'true'
+        env: { TOOL_CACHE_DIR: "${{ runner.temp }}/tool-cache/codex", TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin" }
+        run: .judged-release/scripts/judged-release/install-tool.sh codex
+      - if: steps.check_stream.outputs.needs_refresh == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", STATE_DIR: "${{ runner.temp }}/ctrl/state" }
+        run: .judged-release/scripts/judged-release/run-codex.sh sandbox-preflight
+      - id: restore
+        if: steps.check_stream.outputs.needs_refresh == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", BEGUN_STAGE_DIR: "${{ runner.temp }}/begun-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh restore-and-begin
+      - if: steps.check_stream.outputs.needs_refresh == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.restore.outputs.begun_artifact_name }}", path: "${{ runner.temp }}/begun-stage", retention-days: 90, if-no-files-found: error }
+      - id: begun_confirm
+        if: steps.check_stream.outputs.needs_refresh == 'true'
+        env: { ARTIFACT_NAME: "${{ steps.restore.outputs.begun_artifact_name }}", GENERATION: "${{ steps.restore.outputs.generation }}", CONFIRM_OUT_JSON: "${{ runner.temp }}/ctrl/state/begin-confirmed.json", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      - if: steps.check_stream.outputs.needs_refresh == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CTRL_DIR: "${{ runner.temp }}/ctrl", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", CODEX_MODEL: "${{ needs.guard.outputs.codex_model }}", TIMEOUT_SECS: '300' }
+        run: .judged-release/scripts/judged-release/run-codex.sh exec-keepalive
+      - id: settle
+        if: always() && !cancelled() && steps.begun_confirm.outputs.confirmed == 'true'
+        env: { TOOL_BIN_DIR: "${{ runner.temp }}/tool-bin", CODEX_HOME: "${{ runner.temp }}/ctrl/codex-home", STATE_DIR: "${{ runner.temp }}/ctrl/state", SETTLE_STAGE_DIR: "${{ runner.temp }}/settle-stage", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt", CODEX_AUTH_AGE_IDENTITY: "${{ secrets.CODEX_AUTH_AGE_IDENTITY }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh settle
+      - if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.settle.outputs.settle_artifact_name }}", path: "${{ runner.temp }}/settle-stage", retention-days: 90, if-no-files-found: error }
+      - id: settle_confirm
+        if: always() && !cancelled() && steps.settle.outputs.ready == 'true'
+        env: { ARTIFACT_NAME: "${{ steps.settle.outputs.settle_artifact_name }}", GENERATION: "${{ steps.settle.outputs.generation }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: .judged-release/scripts/judged-release/codex-auth.sh confirm-artifact
+      - if: always() && !cancelled()
+        env: { STATE_DIR: "${{ runner.temp }}/ctrl/state", NEEDS_REFRESH: "${{ steps.check_stream.outputs.needs_refresh || 'false' }}", SETTLE_CONFIRMED: "${{ steps.settle_confirm.outputs.confirmed || 'false' }}", SECRETS_FILE: "${{ runner.temp }}/ctrl/state/secrets.txt" }
+        run: .judged-release/scripts/judged-release/run-codex.sh keepalive-summary
+
+  decide:
+    name: decide version and handoff
+    needs: [guard, capture, judge-slot1-claude, judge-slot1-codex, judge-slot2-codex, judge-slot2-claude]
+    if: always() && !cancelled() && needs.capture.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read }
+    outputs:
+      released: ${{ steps.decide.outputs.released }}
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+      dry_run: ${{ steps.decide.outputs.dry_run }}
+      decision_mode: ${{ steps.decide.outputs.decision_mode }}
+      classification: ${{ steps.decide.outputs.classification }}
+      provider: ${{ steps.decide.outputs.provider }}
+      baseline_version: ${{ steps.decide.outputs.baseline_version }}
+      baseline_commit: ${{ steps.decide.outputs.baseline_commit }}
+      notes_artifact: ${{ steps.decide.outputs.notes_artifact }}
+      notes_truncated_for_github_release: ${{ steps.decide.outputs.notes_truncated_for_github_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ job.workflow_repository }}", ref: "${{ job.workflow_sha }}", path: .judged-release, sparse-checkout: scripts/judged-release, persist-credentials: false }
+      - if: needs.capture.outputs.ai_task != 'none'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-evidence-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/work/evidence" }
+      - if: needs.judge-slot1-claude.result != 'skipped' || needs.judge-slot1-codex.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-attempt-slot1-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/work/attempts/slot1" }
+      - if: needs.judge-slot2-codex.result != 'skipped' || needs.judge-slot2-claude.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "judged-release-attempt-slot2-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/work/attempts/slot2" }
+      - id: decide
+        env:
+          SCRIPTS_DIR: .judged-release/scripts/judged-release
+          WORK_DIR: ${{ runner.temp }}/work
+          OUT_DIR: ${{ runner.temp }}/handoff
+          REPO: ${{ github.repository }}
+          CAPTURED_SHA: ${{ needs.guard.outputs.captured_sha }}
+          OPERATION: ${{ needs.guard.outputs.operation }}
+          TAG_PREFIX: ${{ needs.guard.outputs.tag_prefix }}
+          DECISION_MODE: ${{ needs.capture.outputs.decision_mode }}
+          AI_TASK: ${{ needs.capture.outputs.ai_task }}
+          BASELINE_VERSION: ${{ needs.capture.outputs.baseline_version }}
+          BASELINE_COMMIT: ${{ needs.capture.outputs.baseline_commit }}
+          DECLARED_VERSION: ${{ needs.capture.outputs.declared_version }}
+          STATED_VERSION: ${{ needs.capture.outputs.stated_version }}
+          SLOT1_PROVIDER: ${{ needs.guard.outputs.provider_1 }}
+          SLOT1_RESULT: ${{ needs.guard.outputs.provider_1 == 'claude' && needs.judge-slot1-claude.result || needs.judge-slot1-codex.result }}
+          SLOT1_VALID: ${{ needs.guard.outputs.provider_1 == 'claude' && needs.judge-slot1-claude.outputs.valid || needs.judge-slot1-codex.outputs.valid }}
+          SLOT2_PROVIDER: ${{ needs.guard.outputs.provider_2 }}
+          SLOT2_RESULT: ${{ needs.guard.outputs.provider_2 == 'claude' && needs.judge-slot2-claude.result || needs.judge-slot2-codex.result }}
+          SLOT2_VALID: ${{ needs.guard.outputs.provider_2 == 'claude' && needs.judge-slot2-claude.outputs.valid || needs.judge-slot2-codex.outputs.valid }}
+          NOTES_ARTIFACT: judged-release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+        run: .judged-release/scripts/judged-release/decide.sh
+      - if: steps.decide.outputs.released == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ steps.decide.outputs.notes_artifact }}", path: "${{ runner.temp }}/handoff", retention-days: 30, if-no-files-found: error }
