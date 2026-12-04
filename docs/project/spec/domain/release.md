@@ -80,8 +80,8 @@ workflow.
   release recorded by the consuming project whose tag resolves to a commit in
   repository history.
 - **Trusted default-branch trigger:** A non-external repository trigger
-  executing directly on the consuming repository's default branch, as
-  enumerated in `project/workflows/design/architecture/judged-release`.
+  executing directly on the consuming repository's default branch, admitted by
+  the allowlist owned by `scripts/judged-release/guard.sh`.
 - **Stated version and summary pair:** A caller-supplied explicit stable
   semantic version paired with a non-blank user-facing summary that bypasses
   Claude and hands over a complete release in the same run.

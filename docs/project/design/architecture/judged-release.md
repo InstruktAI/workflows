@@ -185,21 +185,37 @@ job expressions live in their executable owners rather than being copied here.
   - Neither automatic `judged` runs nor automatic `first-release` runs ever
     degrade to commit-list-only notes without a valid Claude summary.
 
-### 4. Stateless execution, zero write permissions, and exact-secret non-disclosure (`sdlc/policy/state-storage`)
+### 4. State classification, zero write permissions, and exact-secret non-disclosure (`sdlc/policy/state-storage`)
 
-- **Zero write permissions and zero persistent auth state:** Every job in
+- **Zero write permissions and zero authoritative auth state:** Every job in
   `.github/workflows/judged-release.yml` holds only read-only repository
   contents; artifact uploads use GitHub Actions' internal runtime token. No
-  credential or provider state is persisted across runs.
-- **Transient state only:**
+  authoritative state, credential, or provider session is persisted across
+  runs.
+- **Transient state (in-flight within one run):**
   - `CLAUDE_CODE_OAUTH_TOKEN` lives only in runner memory during `judge` (and
     for non-disclosure checks) and is never written to artifacts, cache, logs,
     or outputs.
   - Run-scoped evidence, attempt diagnostics, and handoff `notes-artifact`
     uploads are transient run artifacts (retention windows owned by
     `.github/workflows/judged-release.yml`).
-  - `actions/cache` stores strictly the public checksum-pinned native `claude`
-    binary, never credentials or release outputs.
+- **Derived state (cross-run pinned `claude` binary cache):**
+  - *Nature:* `Derived` binary cache rebuilt from Anthropic's pinned native
+    release distribution; never holds credentials, authoritative state, or
+    release outputs.
+  - *Owner:* `judge` job (`actions/cache` +
+    `scripts/judged-release/install-tool.sh`).
+  - *Rebuild path and loss cost:* On cache miss or eviction,
+    `scripts/judged-release/install-tool.sh` re-downloads the pinned native
+    `claude` binary over the network and verifies `sha256sum --check --strict`
+    before execution (network transfer of the standalone binary, with zero data
+    or intent loss).
+  - *Write isolation:* Immutable key per pinned binary version and SHA-256
+    digest (written once on miss; subsequent hits are read-only).
+  - *Scope:* Per consuming repository.
+  - *Bound and retirement:* Bounded by GitHub Actions repository cache capacity
+    and retired automatically through GitHub Actions cache eviction when older
+    pins stop being accessed.
 - **Exact-credential non-disclosure:** Active caller secrets and `GITHUB_TOKEN`
   are masked via `::add-mask::`, scrubbed verbatim from retained attempt
   diagnostics by one authoritative redaction path, and rejected verbatim from
