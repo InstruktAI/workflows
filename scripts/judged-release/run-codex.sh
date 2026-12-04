@@ -163,11 +163,20 @@ APPARMOR
 
   keepalive-summary)
     NEEDS_REFRESH="${NEEDS_REFRESH:-false}"; SETTLE_CONFIRMED="${SETTLE_CONFIRMED:-false}"; SECRETS_FILE="${SECRETS_FILE:-}"
-    if [[ "$NEEDS_REFRESH" == "true" && "$SETTLE_CONFIRMED" != "true" ]]; then
-      raw_err="$(cat "${STATE_DIR}/preflight-error.txt" "${STATE_DIR}/auth-error.txt" 2>/dev/null || printf 'keepalive refresh did not settle')"
-      clean_err="$(printf '%s' "$raw_err" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "${SECRETS_FILE:-/dev/null}" | head -c 300)"
-      printf '::warning::Codex keepalive refresh failed without blocking Claude handoff: %s\n' "$clean_err"
-      if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '### Codex Keepalive\n\n- Refresh unconfirmed: %s\n' "$clean_err" >> "$GITHUB_STEP_SUMMARY"; fi
+    if [[ "$NEEDS_REFRESH" == "true" ]]; then
+      exec_rc="$(tr -d '[:space:]' < "${STATE_DIR}/codex-exit-code.txt" 2>/dev/null || printf '1')"
+      exec_rc="${exec_rc:-1}"; raw_err=""
+      if [[ -s "${STATE_DIR}/preflight-error.txt" || -s "${STATE_DIR}/auth-error.txt" ]]; then raw_err="$(cat "${STATE_DIR}/preflight-error.txt" "${STATE_DIR}/auth-error.txt" 2>/dev/null || true)"
+      elif [[ "$exec_rc" == "124" ]]; then raw_err="codex keepalive exec timed out"
+      elif [[ "$exec_rc" != "0" ]]; then raw_err="codex keepalive exec exited ${exec_rc}: $(head -c 300 "${STATE_DIR}/codex.stderr" 2>/dev/null || printf 'execution error')"
+      elif [[ "$SETTLE_CONFIRMED" != "true" ]]; then raw_err="keepalive auth settlement was not confirmed"
+      fi
+      if [[ -n "$raw_err" ]]; then
+        [[ "$exec_rc" != "0" && "$SETTLE_CONFIRMED" != "true" ]] && raw_err="${raw_err}; auth settlement unconfirmed"
+        clean_err="$(printf '%s' "$raw_err" | tr '\r\n' '  ' | python3 -I "${SCRIPTS_DIR}/judge_logic.py" scrub --secrets-file "${SECRETS_FILE:-/dev/null}" | head -c 300)"
+        printf '::warning::Codex keepalive refresh failed without blocking Claude handoff: %s\n' "$clean_err"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '### Codex Keepalive\n\n- Refresh failed: %s\n' "$clean_err" >> "$GITHUB_STEP_SUMMARY"; fi
+      fi
     fi
     ;;
 
