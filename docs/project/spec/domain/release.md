@@ -167,8 +167,6 @@ workflow.
 - **Implementation roots:**
   - `.github/workflows/judged-release.yml`
   - `scripts/judged-release/`
-  - `.github/workflows/self-test-judged-release.yml`
-  - `test/judged-release/`
 
 ## Event subjects and origins
 
@@ -180,7 +178,8 @@ This context emits no platform events.
 
 ## Governing designs and decisions
 
-- [project/workflows/design/architecture/judged-release](../../design/architecture/judged-release.md) — Workflow job graph, wire contracts, fail-closed admission guard, read-only provider confinement, Codex encrypted-artifact state machine and keepalive, notes transport, and PR self-test isolation.
+- [project/workflows/design/architecture/judged-release](../../design/architecture/judged-release.md) — Workflow job graph, wire contracts, fail-closed admission guard, read-only native-CLI provider confinement, pinned binary caching, Codex encrypted-artifact state machine and keepalive, and unbounded notes transport.
+- [project/workflows/policy/reliability-checklist](../../policy/reliability-checklist.md) — Event-path compatibility verification across every trigger able to invoke the workflow (`schedule`, `push`, `workflow_dispatch`).
 
 ## Context map position
 
