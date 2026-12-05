@@ -62,9 +62,8 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
 ### Isolation primitive, concurrency cap, and executable entrypoints
 
 All hosted sandbox orchestration scripts live under `verification/` in
-`InstruktAI/workflows` (pending delivery by
-`hosted-workflow-verification-bootstrap`) and execute from the verifier's
-checkout using the host's authenticated `gh`/`git` session against private
+`InstruktAI/workflows` and execute from the verifier's checkout using the
+host's authenticated `gh`/`git` session against private
 `InstruktAI/remote-sandbox`. The generated thin caller workflow
 `.github/workflows/verify-hosted.yml` executes on GitHub-hosted `ubuntu-latest`
 runners inside `InstruktAI/remote-sandbox`, keeping every GitHub Actions
@@ -158,19 +157,19 @@ runners inside `InstruktAI/remote-sandbox`, keeping every GitHub Actions
   branches, `verify-baseline/*` markers, disposable tags/releases, or open
   verification PRs remain.
 
-### Bootstrap admission, post-bootstrap invocation, and evidence boundary
+### Verification invocation modes and evidence boundary
 
-- **First-time bootstrap admission (before `verification/` lands on canonical
-  `main`):** Executed on the standalone `hosted-workflow-verification-bootstrap`
-  branch by running the candidate's checked-in `verification/seed-sandbox.sh`,
-  `verification/run-hosted.sh`, and `verification/teardown-sandbox.sh` against
-  `InstruktAI/remote-sandbox` pinned to exact `<candidate-sha>`, with the
-  independent host Checker auditing downloaded private artifacts alongside
-  static `build-reviewer` review (`sdlc/procedure/verification-bootstrap`).
-- **Post-bootstrap candidate verification (once `verification/` lands on
-  canonical `main`):** The host `verifier` confirms the candidate commit
-  includes canonical `main`'s `verification/` tree and invokes the trusted
-  canonical-`main` `verification/` entrypoints targeting the pushed exact
+- **Standalone bootstrap or harness-migration verification:** When a standalone
+  candidate introduces or replaces the `verification/` harness without mixed
+  application changes, the verifier invokes the candidate's checked-in
+  `verification/seed-sandbox.sh`, `verification/run-hosted.sh`, and
+  `verification/teardown-sandbox.sh` against `InstruktAI/remote-sandbox` pinned
+  to exact `<candidate-sha>`, with the independent host Checker auditing
+  downloaded private artifacts alongside static `build-reviewer` review
+  (`sdlc/procedure/verification-bootstrap`).
+- **Standard candidate verification:** The host `verifier` confirms the
+  candidate commit includes canonical `main`'s `verification/` tree and invokes
+  canonical `main`'s `verification/` entrypoints targeting the pushed exact
   `<candidate-sha>` (`sdlc/procedure/lifecycle/work/verify`).
 - **Setup -> code-blind Driver -> Checker separation and public/private
   publication boundary (`sdlc/policy/live-verification`):**
