@@ -27,6 +27,7 @@ toolchain, pipelines just push buttons.
 | `bench.yml`            | CodSpeed benchmarks (Rust, Python) with regression reports on PRs (see below) |
 | `company-skill.yml`    | Render a company's knowledge into its committed `AGENTS.md` and its Claude plugin, publish when changed (see below) |
 | `company-skill-check.yml` | Validate a company's knowledge documents on a pull request, read access only (see below) |
+| `judged-release.yml`   | Intelligence-operated release judgment via Claude subscription, mandatory release summary, SemVer decision, and same-run handoff (see below) |
 
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
@@ -435,6 +436,67 @@ jobs:
 `company-slug` defaults to the `<slug>` of the calling repository's name
 `company-<slug>`. Put every workflow that pushes to the default branch in one
 concurrency group, so they queue instead of racing.
+
+## Intelligence-operated releases: `judged-release.yml`
+
+Evaluates default-branch changes since the last completed GitHub Release via a
+pinned, read-only native Claude Code CLI (`CLAUDE_CODE_OAUTH_TOKEN`, created
+with `claude setup-token`), computes the next SemVer (`<1.0.0` maps `major` and
+`minor` to the next minor; `1.0.0` requires an explicit `version`), and hands
+version, captured commit, and release notes to caller jobs in the same run.
+
+Every released run produces a non-blank user-facing summary alongside the
+release commit list — automatic runs fail closed if Claude cannot produce one,
+and maintainer-stated runs must pass both `version` and `summary` together (an
+unpaired input fails fast in `guard`, and a valid pair bypasses Claude while
+still assembling the full commit list). Runs fail closed outside trusted
+default-branch triggers (`schedule`, `push` to default branch,
+`workflow_dispatch`). No GitHub Environment setup is required, and the reusable
+workflow requires only `permissions: { contents: read }`.
+
+Callers serialize with a non-cancelling `concurrency` group, compose after
+checks via `needs:`, publish non-draft, non-prerelease `<tag-prefix>X.Y.Z`
+releases at `needs.release.outputs.commit`, and skip publication when
+`needs.release.outputs.dry-run == 'true'`.
+
+```yaml
+name: release
+
+on:
+  schedule: [{ cron: '0 6 * * *' }]
+  workflow_dispatch:
+    inputs:
+      operation: { description: 'release or dry-run', type: choice, options: [release, dry-run], default: release }
+      version: { description: 'Optional explicit SemVer (requires summary)', type: string, default: '' }
+      summary: { description: 'User-facing release summary (requires version)', type: string, default: '' }
+
+concurrency: { group: release, cancel-in-progress: false }
+permissions: { contents: read }
+
+jobs:
+  checks:
+    uses: InstruktAI/workflows/.github/workflows/ci-rust.yml@v1
+  release:
+    needs: [checks]
+    permissions: { contents: read }
+    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
+    with:
+      operation: ${{ inputs.operation || 'release' }}
+      version: ${{ inputs.version || '' }}
+      summary: ${{ inputs.summary || '' }}
+      initial-version: '0.1.0'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+  publish:
+    needs: [release]
+    if: needs.release.outputs.released == 'true' && needs.release.outputs.dry-run != 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "${{ needs.release.outputs.notes-artifact }}", path: release-handoff }
+      # Build at commit, tag with tag, publish github-release-body.md (full release-notes.md + release-handoff.json).
+```
 
 ## Releasing this repository
 

@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "release_notes",
+    "summary_complete"
+  ],
+  "properties": {
+    "release_notes": {
+      "type": "string",
+      "description": "Non-empty concise user-facing Markdown summary of the changes included in this release."
+    },
+    "summary_complete": {
+      "type": "boolean",
+      "description": "True only when summarization completed cleanly; false if blocked or incomplete."
+    }
+  }
+}
