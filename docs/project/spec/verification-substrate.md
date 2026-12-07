@@ -47,13 +47,19 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
 
 ### Execution host and portability
 
-- **`execution_host: ci`** (`ubuntu-latest` GitHub-hosted runners inside
-  `InstruktAI/remote-sandbox`, parameterized by `--runner-label` for
-  portability to self-hosted Linux runners without Docker-in-Docker) for hosted
-  `workflow_call` DAG resolution, native Linux tool checksum verification and
-  ELF execution, GitHub Actions cache and artifact transfer, event/sender
-  admission behavior, consumer GitHub Release/tag mutations, and live
-  `CLAUDE_CODE_OAUTH_TOKEN` CLI execution.
+- **`execution_host: ci`** (GitHub-hosted `ubuntu-latest` runners inside
+  `InstruktAI/remote-sandbox`) for hosted `workflow_call` DAG resolution,
+  native Linux tool checksum verification and ELF execution, GitHub Actions
+  cache and artifact transfer, event/sender admission behavior, consumer GitHub
+  Release/tag mutations, and live `CLAUDE_CODE_OAUTH_TOKEN` CLI execution.
+  Under GitHub Actions reusable-workflow semantics, a `workflow_call` caller
+  job cannot set `runs-on`; each called reusable workflow owns its own jobs'
+  `runs-on` declarations (`ubuntu-latest` in this repository's workflows).
+  `--runner-label` (default `ubuntu-latest`) selects the Linux runner label
+  strictly for the generated caller workflow's own `evidence` job and never
+  overrides target workflow job runners. Moving target workflow jobs onto
+  self-hosted Linux runners requires the called reusable workflow itself to
+  declare or parameterize its jobs' `runs-on`.
 - **`execution_host: local`** for static checks (`shellcheck`,
   `scripts/check-pins.py`, `instrukt docs validate`,
   `instrukt docs render --check`) and deterministic pure-data helper checks.
@@ -65,8 +71,10 @@ All hosted sandbox orchestration scripts live under `verification/` in
 `InstruktAI/workflows` and execute from the verifier's checkout using the
 host's authenticated `gh`/`git` session against private
 `InstruktAI/remote-sandbox`. The generated thin caller workflow
-`.github/workflows/verify-hosted.yml` executes on GitHub-hosted `ubuntu-latest`
-runners inside `InstruktAI/remote-sandbox`, keeping every GitHub Actions
+`.github/workflows/verify-hosted.yml` executes inside
+`InstruktAI/remote-sandbox`, calling the candidate reusable workflow (whose
+jobs declare `runs-on: ubuntu-latest`) and running its own `evidence` job on
+`--runner-label` (default `ubuntu-latest`), keeping every GitHub Actions
 `GITHUB_TOKEN` strictly repository-scoped with zero cross-repository PATs.
 
 - **Runner isolation:** Ephemeral GitHub Actions `ubuntu-latest` VM per job
@@ -103,9 +111,11 @@ runners inside `InstruktAI/remote-sandbox`, keeping every GitHub Actions
   fires an unintended event), pinning verbatim
   `uses: InstruktAI/workflows/.github/workflows/<workflow-file>@<40-char-sha>`,
   and uploading private raw evidence (`actions/upload-artifact`,
-  `retention-days: 7`) under `if: always()` — committed onto `main` for trusted
-  default-branch scenarios or onto disposable branch `verify/<run-id>` (plus
-  disposable PR when testing `pull_request`) for fail-closed rejection
+  `retention-days: 7`) from `jobs.evidence` (running on `--runner-label`,
+  default `ubuntu-latest`; called reusable workflows retain their own job
+  `runs-on` declarations) under `if: always()` — committed onto `main` for
+  trusted default-branch scenarios or onto disposable branch `verify/<run-id>`
+  (plus disposable PR when testing `pull_request`) for fail-closed rejection
   scenarios.
 - **Exact hosted invocation and evidence-collection entrypoint (in
   `InstruktAI/workflows`, executing `.github/workflows/verify-hosted.yml` in
@@ -131,8 +141,9 @@ runners inside `InstruktAI/remote-sandbox`, keeping every GitHub Actions
     -f scenario=<scenario> \
     -f runner_label=<runner-label>
   ```
-  (forwarding explicit `--input` pairs such as `operation`, `version`, and
-  `summary`). For `push` and `pull_request` admission scenarios, observes the
+  (where `runner_label` selects `jobs.evidence.runs-on`, and explicit `--input`
+  pairs such as `operation`, `version`, and `summary` forward to the called
+  workflow). For `push` and `pull_request` admission scenarios, observes the
   Actions run triggered in `InstruktAI/remote-sandbox` by the seeded ref or PR
   push. Waits for completion, verifies run identity via
   `gh api repos/InstruktAI/remote-sandbox/actions/runs/<actions-run-id>`
