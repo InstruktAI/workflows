@@ -25,15 +25,6 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
     (`.github/workflows/*.yml`, `scripts/`, `docs/project/`): `actionlint.yml`
     (`actionlint` with embedded `shellcheck` plus `scripts/check-pins.py`),
     `shellcheck`, `instrukt docs validate`, and `instrukt docs render --check`.
-<!-- planned-change:intelligence-operated-release -->
-  - **In-repository `self-test*.yml` workflows on `ubuntu-latest` in
-    `InstruktAI/workflows`:**
-    - `self-test.yml` exercising reusable `deps-audit.yml`;
-    - `self-test-bench.yml` exercising reusable `bench.yml`;
-    - `self-test-dep-pr-review.yml` exercising reusable `dep-pr-review.yml`;
-    - `self-test-company-skill.yml` exercising `scripts/company-skill/` static
-      type-checking, linting, and renderer tests.
-<!-- change:intelligence-operated-release -->
   - **In-repository `self-test*.yml` workflows on `ubuntu-latest` in
     `InstruktAI/workflows`:**
     - `self-test.yml` exercising reusable `deps-audit.yml`;
@@ -44,7 +35,6 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
     - `self-test-judged-release.yml` exercising the scenario-bound functional
       acceptance suite (`tests/release/test_judged_release.py`) for
       `scripts/judged-release/`.
-<!-- /planned-change:intelligence-operated-release -->
   - **Reusable consumer workflows without in-repository `workflow_call`
     self-tests** — specifically trusted default-branch workflows such as
     `judged-release.yml` (which reject `pull_request` triggers, install

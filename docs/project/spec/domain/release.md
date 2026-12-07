@@ -1,7 +1,5 @@
 ---
 description: Canonical domain specification for the workflows release bounded context — trusted default-branch admission, mandatory explicit version/summary pairing, read-only Claude change judgment and mandatory summarization, deterministic SemVer stepping, and same-run handoff.
-delivered_by:
-  - intelligence-operated-release
 ---
 
 # Release — Spec

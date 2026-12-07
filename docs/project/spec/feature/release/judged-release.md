@@ -1,7 +1,5 @@
 ---
 description: A project releases its default branch through one shared workflow; Claude judges the change since the last release, the version follows from that judgment, and the project's own build and publication receive the version and complete release notes in the same run.
-delivered_by:
-  - intelligence-operated-release
 ---
 
 # Judged Release — Spec

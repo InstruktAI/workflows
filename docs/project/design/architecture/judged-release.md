@@ -1,7 +1,5 @@
 ---
 description: Architectural design of the Claude-only judged-release reusable GitHub Actions workflow — fail-fast default-branch and version/summary-pair admission, pinned commit capture, read-only native Claude CLI judging with cached pinned binary, mandatory-summary enforcement, and unbounded/bounded release-notes handoff.
-delivered_by:
-  - intelligence-operated-release
 ---
 
 # Judged Release — Design
