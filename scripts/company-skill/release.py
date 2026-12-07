@@ -32,8 +32,9 @@ TARGETS: dict[tuple[str, str], str] = {
     ("Linux", "arm64"): "aarch64-unknown-linux-gnu", ("Darwin", "arm64"): "aarch64-apple-darwin",
 }
 HEX64, VERSION_RE = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]*$")
-EDGE_ASSET_RE = re.compile(r"^instrukt-v([0-9A-Za-z.-]+)-edge\.([0-9a-f]{12})-([a-z0-9-]+)\.tar\.gz$")
-STABLE_ASSET_RE = re.compile(r"^instrukt-(v[0-9A-Za-z][0-9A-Za-z.+-]*)-([a-z0-9-]+)\.tar\.gz$")
+TARGET_RE = "|".join(re.escape(t) for t in sorted(frozenset(TARGETS.values())))
+EDGE_ASSET_RE = re.compile(rf"^instrukt-v([0-9A-Za-z.-]+)-edge\.([0-9a-f]{{12}})-({TARGET_RE})\.tar\.gz$")
+STABLE_ASSET_RE = re.compile(rf"^instrukt-(v[0-9A-Za-z][0-9A-Za-z.+-]*)-({TARGET_RE})\.tar\.gz$")
 
 
 class ReleaseError(Exception):
@@ -79,14 +80,13 @@ def _https_stream(url: str) -> Iterator[HTTPResponse]:
 
 
 def _expected_version(tag: str, asset: str, target: str | None = None) -> str:
-    allowed = {target} if target is not None else frozenset(TARGETS.values())
     if tag == "edge":
         m = EDGE_ASSET_RE.match(asset)
-        if not m or m.group(3) not in allowed:
+        if not m or (target is not None and m.group(3) != target):
             raise ReleaseError(f"invalid edge asset '{asset}'")
         return f"{m.group(1)}+edge.{m.group(2)}"
     m = STABLE_ASSET_RE.match(asset)
-    if not m or m.group(1) != tag or m.group(2) not in allowed:
+    if not m or m.group(1) != tag or (target is not None and m.group(2) != target):
         raise ReleaseError(f"invalid stable asset '{asset}' for tag '{tag}'")
     return tag.removeprefix("v")
 
