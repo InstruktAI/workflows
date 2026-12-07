@@ -110,7 +110,9 @@ jobs declare `runs-on: ubuntu-latest`) and running its own `evidence` job on
     --workflow <workflow-file> \
     --scenario <scenario> \
     --run-id <run-id> \
-    [--runner-label ubuntu-latest]
+    [--runner-label ubuntu-latest] \
+    [--input key=value ...] \
+    [--seed-dir <dir>]
   ```
   Verifies `<40-char-sha>` is published on `InstruktAI/workflows` (`origin`)
   and no `verify-baseline/*` tag is active in `InstruktAI/remote-sandbox`;
@@ -127,7 +129,18 @@ jobs declare `runs-on: ubuntu-latest`) and running its own `evidence` job on
   `runs-on` declarations) under `if: always()` — committed onto `main` for
   trusted default-branch scenarios or onto disposable branch `verify/<run-id>`
   (plus disposable PR when testing `pull_request`) for fail-closed rejection
-  scenarios.
+  scenarios. When optional `--seed-dir <dir>` is supplied, Setup fails closed
+  before mutating `InstruktAI/remote-sandbox` if `<dir>` is missing, not an
+  existing directory, is or contains any symbolic link anywhere under `<dir>`,
+  or collides with `.git`, `.github/workflows/verify-hosted.yml`, or
+  `.github/verify-hosted` (including non-directory `.github` or
+  `.github/workflows` paths); otherwise Setup clears existing tracked sandbox
+  repository files (excluding `.git`), copies `<dir>` into the sandbox
+  checkout, writes `.github/workflows/verify-hosted.yml` and
+  `.github/verify-hosted/write-evidence.sh`, stages all changes with
+  `git add -A`, commits, and pushes to the scenario target branch. Omitting
+  `--seed-dir` preserves baseline/release-only seeding without clearing
+  existing sandbox files.
 - **Exact hosted invocation and evidence-collection entrypoint (in
   `InstruktAI/workflows`, executing `.github/workflows/verify-hosted.yml` in
   `InstruktAI/remote-sandbox`):**
@@ -139,7 +152,8 @@ jobs declare `runs-on: ubuntu-latest`) and running its own `evidence` job on
     --scenario <scenario> \
     --run-id <run-id> \
     [--runner-label ubuntu-latest] \
-    [--input key=value ...]
+    [--input key=value ...] \
+    [--evidence-dir <dir>]
   ```
   For `workflow_dispatch` scenarios on `InstruktAI/remote-sandbox`'s default
   branch, invokes:
@@ -162,7 +176,17 @@ jobs declare `runs-on: ubuntu-latest`) and running its own `evidence` job on
   `.run_attempt`, `.html_url`, and the run's recorded `InstruktAI/workflows`
   reusable-workflow subject SHA matching `<40-char-sha>`), and downloads
   private raw evidence artifacts into the verifier's managed temporary directory
-  via `gh run download <actions-run-id> -R InstruktAI/remote-sandbox -D <temp-dir>`.
+  via `gh run download <actions-run-id> -R InstruktAI/remote-sandbox -D <temp-dir>`,
+  verifying `.run_id`, `.candidate_sha`, and `.actions_run_id` in the
+  downloaded `verify-evidence.json`. For multi-run / two-render idempotence
+  verification on `workflow_dispatch` scenarios, `verification/run-hosted.sh`
+  supports repeated dispatches with the same `--run-id` before
+  `verification/teardown-sandbox.sh` runs: each dispatch re-resolves the target
+  branch's current head SHA, snapshots prior run IDs before invoking
+  `gh workflow run` so discovery binds solely to the newly created Actions run,
+  and keeps each dispatch's private evidence isolated by creating a fresh
+  temporary directory when `--evidence-dir` is omitted or failing closed before
+  dispatch if an explicit `--evidence-dir` already exists and is non-empty.
 - **Deterministic Teardown entrypoint (in `InstruktAI/workflows`, restoring
   `InstruktAI/remote-sandbox`):**
   ```bash
