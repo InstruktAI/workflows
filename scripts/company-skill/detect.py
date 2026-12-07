@@ -60,11 +60,8 @@ def detect_repo(root: Path) -> DetectedRepo:
             raise DetectionError(f"{CONFIG}: company_repository must be a boolean")
         if flag is True:
             project = doc.get("project")
-            if not isinstance(project, str) or not project.startswith(COMPANY_PREFIX):
-                raise DetectionError(f"{CONFIG}: project must start with '{COMPANY_PREFIX}'")
-            key = project.removeprefix(COMPANY_PREFIX)
-            if not SLUG.match(key):
-                raise DetectionError(f"{CONFIG}: company key '{key}' is not a valid slug")
+            if not isinstance(project, str) or not project.startswith(COMPANY_PREFIX) or not SLUG.match(key := project.removeprefix(COMPANY_PREFIX)):
+                raise DetectionError(f"{CONFIG}: project must be '{COMPANY_PREFIX}<slug>'")
             return DetectedRepo(RepoMode.NATIVE, key)
     master = root / MASTER
     if master.is_symlink() or (master.exists() and not master.is_file()):
@@ -90,6 +87,15 @@ def resolve_repo(root: Path, expected_mode: str = "") -> DetectedRepo:
 def run_instrukt(instrukt_bin: Path, root: Path, args: Sequence[str], home_dir: Path) -> subprocess.CompletedProcess[str]:
     """Run the compiled instrukt CLI against root with an isolated INSTRUKT_HOME."""
     # instrukt is an external compiled Rust binary invoked over its CLI contract.
-    return subprocess.run(
-        [str(instrukt_bin), *args], cwd=root, env={**os.environ, "INSTRUKT_HOME": str(home_dir)}, capture_output=True, text=True, check=False
-    )
+    return subprocess.run([str(instrukt_bin), *args], cwd=root, env={**os.environ, "INSTRUKT_HOME": str(home_dir)}, capture_output=True, text=True, check=False)
+
+
+def run_instrukt_commands(instrukt_bin: Path | None, root: Path, commands: Sequence[Sequence[str]], home_dir: Path) -> None:
+    """Validate executable binary and run a sequence of instrukt commands, failing closed."""
+    if instrukt_bin is None or not instrukt_bin.is_file() or not os.access(instrukt_bin, os.X_OK):
+        raise DetectionError(f"native mode requires an executable --instrukt-bin (got {instrukt_bin})")
+    for cmd in commands:
+        res = run_instrukt(instrukt_bin, root, cmd, home_dir)
+        if res.returncode != 0:
+            detail = "\n".join(p for p in (res.stdout.strip(), res.stderr.strip()) if p)
+            raise DetectionError(f"instrukt {' '.join(cmd)} failed (exit {res.returncode})" + (f":\n{detail}" if detail else ""))
