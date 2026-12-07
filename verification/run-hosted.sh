@@ -20,6 +20,26 @@ source "${SCRIPT_DIR}/lib.sh"
 
 usage() { sed -n '4,14p' "$0" | sed 's/^# \{0,1\}//'; }
 
+validate_evidence_dir() {
+  local raw="$1"
+  local cleaned="$raw"
+  while [[ "$cleaned" == */ && "$cleaned" != "/" ]]; do
+    cleaned="${cleaned%/}"
+  done
+  if [[ -L "$cleaned" && ! -d "$cleaned" ]]; then
+    die "--evidence-dir must not be a broken or non-directory symbolic link: ${raw}"
+  fi
+  if [[ -e "$cleaned" ]]; then
+    [[ -d "$cleaned" ]] || die "--evidence-dir exists and is not a directory: ${raw}"
+    local evidence_abs
+    evidence_abs=$(cd -- "$cleaned" && pwd -P) || die "failed to resolve --evidence-dir: ${raw}"
+    local existing_entry
+    existing_entry=$(find "$evidence_abs" -mindepth 1 -maxdepth 1 -print -quit) \
+      || die "failed to inspect --evidence-dir: ${raw}"
+    [[ -z "$existing_entry" ]] || die "--evidence-dir must be empty: ${raw}"
+  fi
+}
+
 sandbox_repo="" candidate_sha="" workflow="" scenario="" run_id=""
 runner_label="ubuntu-latest" evidence_dir="" timeout_secs=900
 input_pairs=()
@@ -33,7 +53,7 @@ while [[ $# -gt 0 ]]; do
     --run-id)        [[ $# -ge 2 ]] || die "missing value for $1"; run_id="$2"; shift 2 ;;
     --runner-label)  [[ $# -ge 2 ]] || die "missing value for $1"; runner_label="$2"; shift 2 ;;
     --input)         [[ $# -ge 2 ]] || die "missing value for $1"; input_pairs+=("$2"); shift 2 ;;
-    --evidence-dir)  [[ $# -ge 2 ]] || die "missing value for $1"; evidence_dir="$2"; shift 2 ;;
+    --evidence-dir)  [[ $# -ge 2 && -n "$2" ]] || die "missing value for $1"; evidence_dir="$2"; shift 2 ;;
     --timeout-secs)  [[ $# -ge 2 ]] || die "missing value for $1"; timeout_secs="$2"; shift 2 ;;
     -h|--help)       usage; exit 0 ;;
     *)               die "unknown argument: $1" ;;
@@ -43,6 +63,10 @@ done
 require_tools gh jq
 [[ -n "$sandbox_repo" && -n "$candidate_sha" && -n "$workflow" && -n "$scenario" && -n "$run_id" ]] \
   || die "required flags: --sandbox-repo --candidate-sha --workflow --scenario --run-id"
+
+if [[ -n "$evidence_dir" ]]; then
+  validate_evidence_dir "$evidence_dir"
+fi
 
 validate_sandbox_repo "$sandbox_repo"
 validate_sha "$candidate_sha"
@@ -168,9 +192,9 @@ gh run download "$actions_run_id" -R "$sandbox_repo" -D "$evidence_dir" \
 
 evidence_file="${evidence_dir}/verify-evidence-${run_id}/verify-evidence.json"
 [[ -f "$evidence_file" ]] || die "missing downloaded evidence file: ${evidence_file}"
-jq -e --arg run_id "$run_id" --arg cand "$candidate_sha" \
-  '.run_id == $run_id and .candidate_sha == $cand' >/dev/null "$evidence_file" \
-  || die "downloaded evidence file failed run_id/candidate_sha verification: ${evidence_file}"
+jq -e --arg run_id "$run_id" --arg cand "$candidate_sha" --arg actions_run_id "$actions_run_id" \
+  '.run_id == $run_id and .candidate_sha == $cand and .actions_run_id == $actions_run_id' >/dev/null "$evidence_file" \
+  || die "downloaded evidence file failed run_id/candidate_sha/actions_run_id verification: ${evidence_file}"
 
 summary_json=$(jq -n \
   --arg run_id "$run_id" --arg workflow "$workflow" --arg candidate_sha "$candidate_sha" \
