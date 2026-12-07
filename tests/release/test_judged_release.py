@@ -191,10 +191,25 @@ def _run_pipeline(
     )
 
 
-def _rendered_notes(result: PipelineResult) -> dict[str, list[str]]:
-    notes = (result.handoff_dir / "release-notes.md").read_text(encoding="utf-8")
-    assert (result.handoff_dir / "github-release-body.md").read_text(encoding="utf-8") == notes
-    return {"release_notes": notes.split("\n"), "step_summary": result.step_summary.split("\n")}
+def _released_observable(result: PipelineResult, repo: FixtureRepo, *, include_capture: bool = False) -> dict[str, Any]:
+    notes_path = result.handoff_dir / "release-notes.md"
+    body_path = result.handoff_dir / "github-release-body.md"
+    handoff_path = result.handoff_dir / "release-handoff.json"
+    assert notes_path.is_file() and body_path.is_file() and handoff_path.is_file()
+    notes = notes_path.read_text(encoding="utf-8")
+    assert body_path.read_text(encoding="utf-8") == notes
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    assert result.guard_out["captured_sha"] == repo.head_sha
+    assert handoff["commit"] == repo.head_sha
+    obs: dict[str, Any] = {
+        "outputs": result.decide_out,
+        "handoff": handoff,
+        "release_notes": notes.split("\n"),
+        "step_summary": result.step_summary.split("\n"),
+    }
+    if include_capture:
+        obs["capture_outputs"] = result.capture_out
+    return obs
 
 
 @pytest.mark.functional
@@ -210,13 +225,9 @@ def test_judged_release_decides_version_and_handoff(tmp_path: Path, snapshot: An
         ),
     )
     assert (res.guard_rc, res.judge_rc, res.decide_rc) == (0, 0, 0)
-    assert res.decide_out["released"] == "true" and res.decide_out["version"] == "0.3.0" and res.decide_out["tag"] == "v0.3.0"
-    assert res.guard_out["captured_sha"] == repo.head_sha and res.decide_out["decision_mode"] == "judged"
-    assert res.decide_out["classification"] == "minor" and res.decide_out["dry_run"] == "false"
-    handoff = json.loads((res.handoff_dir / "release-handoff.json").read_text(encoding="utf-8"))
-    assert (handoff["version"], handoff["tag"], handoff["commit"], handoff["baseline_version"], handoff["baseline_commit"]) == ("0.3.0", "v0.3.0", repo.head_sha, "0.2.0", repo.baseline_sha)
-    assert handoff["commit_count"] == 1 and handoff["dry_run"] is False and handoff["notes_truncated_for_github_release"] is False and "provider" not in handoff
-    assert _rendered_notes(res) == snapshot
+    obs = _released_observable(res, repo)
+    assert obs["handoff"]["baseline_commit"] == repo.baseline_sha
+    assert obs == snapshot
 
 
 @pytest.mark.functional
@@ -228,10 +239,8 @@ def test_none_classification_hands_over_no_version(tmp_path: Path, snapshot: Any
         claude_payload=_judge_payload("none", "Internal cleanup with no public behavior change.", ""),
     )
     assert (res.guard_rc, res.judge_rc, res.decide_rc) == (0, 0, 0)
-    assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"]) == ("false", "", "")
-    assert (res.decide_out["decision_mode"], res.decide_out["classification"]) == ("no-release", "none")
-    assert not (res.handoff_dir / "release-notes.md").exists()
-    assert res.step_summary.split("\n") == snapshot
+    assert not (res.handoff_dir / "release-notes.md").exists() and not (res.handoff_dir / "release-handoff.json").exists()
+    assert {"outputs": res.decide_out, "step_summary": res.step_summary.split("\n")} == snapshot
 
 
 @pytest.mark.functional
@@ -242,10 +251,14 @@ def test_invalid_judgment_or_summary_fails_without_version(tmp_path: Path, snaps
         tmp_path, repo, releases=BASE_RELEASES, tags=BASE_TAGS,
         claude_payload=_judge_payload("minor", "Partial inspection only.", "   ", complete=False),
     )
-    assert res.guard_rc == 0 and res.judge_rc != 0 and res.judge_out["valid"] == "false" and res.decide_rc != 0
-    assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"]) == ("false", "", "")
+    assert res.guard_rc == 0 and res.judge_rc != 0 and res.decide_rc != 0
     assert not (res.handoff_dir / "release-notes.md").exists() and not (res.handoff_dir / "release-handoff.json").exists()
-    assert {"step_summary": res.step_summary.split("\n"), "stderr": res.decide_stderr.split("\n")} == snapshot
+    assert {
+        "judge_outputs": res.judge_out,
+        "outputs": res.decide_out,
+        "step_summary": res.step_summary.split("\n"),
+        "stderr": res.decide_stderr.split("\n"),
+    } == snapshot
 
 
 @pytest.mark.functional
@@ -257,10 +270,7 @@ def test_first_release_uses_declared_version_with_claude_summary(tmp_path: Path,
         claude_payload={"is_error": False, "structured_output": {"release_notes": "Initial public release introducing the `greet()` helper with customizable target names.", "summary_complete": True}},
     )
     assert (res.guard_rc, res.judge_rc, res.decide_rc) == (0, 0, 0)
-    assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"], res.decide_out["decision_mode"]) == ("true", "0.1.0", "v0.1.0", "first-release")
-    handoff = json.loads((res.handoff_dir / "release-handoff.json").read_text(encoding="utf-8"))
-    assert handoff["commit_count"] == 2 and handoff["baseline_version"] == ""
-    assert _rendered_notes(res) == snapshot
+    assert _released_observable(res, repo) == snapshot
 
 
 @pytest.mark.functional
@@ -274,10 +284,7 @@ def test_stated_version_and_summary_skips_claude(tmp_path: Path, snapshot: Any) 
         version_input="1.0.0", summary_input="First stable 1.0.0 release with customizable greetings.",
     )
     assert res.guard_rc == 0 and res.decide_rc == 0 and res.judge_rc is None and not sentinel.exists()
-    assert (res.capture_out["decision_mode"], res.capture_out["ai_task"]) == ("stated", "none")
-    assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"], res.decide_out["decision_mode"]) == ("true", "1.0.0", "v1.0.0", "stated")
-    assert json.loads((res.handoff_dir / "release-handoff.json").read_text(encoding="utf-8"))["commit_count"] == 1
-    assert _rendered_notes(res) == snapshot
+    assert _released_observable(res, repo, include_capture=True) == snapshot
 
 
 @pytest.mark.functional
@@ -292,10 +299,9 @@ def test_dry_run_emits_release_outputs_with_dry_run_signal(tmp_path: Path, snaps
         ),
     )
     assert (res.guard_rc, res.judge_rc, res.decide_rc) == (0, 0, 0)
-    assert (res.decide_out["released"], res.decide_out["dry_run"], res.decide_out["version"], res.decide_out["tag"]) == ("true", "true", "0.2.1", "v0.2.1")
-    assert (res.decide_out["decision_mode"], res.decide_out["classification"]) == ("judged", "patch")
-    assert json.loads((res.handoff_dir / "release-handoff.json").read_text(encoding="utf-8"))["dry_run"] is True
-    assert _rendered_notes(res) == snapshot
+    obs = _released_observable(res, repo)
+    assert obs["handoff"]["dry_run"] is True
+    assert obs == snapshot
 
 
 @pytest.mark.functional
@@ -308,9 +314,11 @@ def test_no_change_skips_claude_without_version(tmp_path: Path, snapshot: Any) -
         claude_payload={"is_error": False, "structured_output": {}}, claude_sentinel=sentinel,
     )
     assert res.guard_rc == 0 and res.decide_rc == 0 and res.judge_rc is None and not sentinel.exists() and not res.evidence_dir.exists()
-    assert (res.capture_out["decision_mode"], res.capture_out["ai_task"]) == ("no-change", "none")
-    assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"], res.decide_out["decision_mode"]) == ("false", "", "", "no-change")
-    assert res.step_summary.split("\n") == snapshot
+    assert {
+        "capture_outputs": res.capture_out,
+        "outputs": res.decide_out,
+        "step_summary": res.step_summary.split("\n"),
+    } == snapshot
 
 
 @pytest.mark.functional
