@@ -1,0 +1,22 @@
+{
+  "name": "example",
+  "owner": {
+    "name": "Example"
+  },
+  "plugins": [
+    {
+      "name": "erpnext",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/example/erpnext",
+        "path": "plugins/erpnext",
+        "ref": "v2.0.0"
+      }
+    },
+    {
+      "name": "example",
+      "source": "./plugins/example",
+      "description": "Pre-migration legacy company plugin for Example."
+    }
+  ]
+}

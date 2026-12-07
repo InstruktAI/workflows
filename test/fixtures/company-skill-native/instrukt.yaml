@@ -1,0 +1,6 @@
+schema_version: 8
+project: company-example
+company_repository: true
+company_name: Example
+modules:
+  todos: false

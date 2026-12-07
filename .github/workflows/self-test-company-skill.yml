@@ -1,13 +1,8 @@
 name: self-test-company-skill
 
-# Checks the company-skill scripts and tests the renderer. It runs against the
-# example company home under test/fixtures/company-skill: its committed
-# rendering is current, the same documents give the same bytes, a changed
-# document raises the plugin version once, and a reference outside the
-# company's own documents is refused. Both scripts are type-checked and
-# linted with exact tool versions. The workflows themselves need a
-# repository named company-<slug>, so a company repository's own runs
-# exercise them and publish.py.
+# Type-checks, lints, and runs CLI functional tests for both legacy and native
+# company-skill scripts against test/fixtures/company-skill and
+# test/fixtures/company-skill-native using the released verified instrukt binary.
 
 on:
   pull_request:
@@ -26,8 +21,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Type check
-        run: pipx run --spec mypy==1.18.2 mypy --strict --python-version 3.12 scripts/company-skill/render.py scripts/company-skill/publish.py
+        run: pipx run --spec mypy==1.18.2 mypy --strict --python-version 3.12 scripts/company-skill/detect.py scripts/company-skill/release.py scripts/company-skill/check.py scripts/company-skill/publish.py scripts/company-skill/render.py
       - name: Lint
         run: pipx run --spec ruff==0.14.0 ruff check scripts/company-skill test/company-skill
+      - name: Resolve released instrukt binary for native tests
+        id: prepare
+        run: python3 -I scripts/company-skill/release.py prepare --root test/fixtures/company-skill-native --github-output "$GITHUB_OUTPUT"
+      - name: Cache instrukt binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/instrukt-bin
+          key: ${{ steps.prepare.outputs.cache-key }}
+      - name: Install verified instrukt binary
+        env:
+          TAG: ${{ steps.prepare.outputs.release-tag }}
+          ASSET: ${{ steps.prepare.outputs.asset-name }}
+          SHA256: ${{ steps.prepare.outputs.asset-sha256 }}
+          EXPECTED_VERSION: ${{ steps.prepare.outputs.expected-version }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: python3 -I scripts/company-skill/release.py install --tag "$TAG" --asset "$ASSET" --sha256 "$SHA256" --expected-version "$EXPECTED_VERSION" --bin-dir "$RUNNER_TEMP_DIR/instrukt-bin"
       - name: Tests
+        env:
+          INSTRUKT_BIN: ${{ runner.temp }}/instrukt-bin/instrukt
         run: python3 -I -m unittest discover -s test/company-skill -v

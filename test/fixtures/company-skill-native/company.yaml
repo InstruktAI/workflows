@@ -1,0 +1,26 @@
+schema_version: 8
+company: example
+connectors:
+  ops:
+    kind: slack
+    handle: "@ops"
+    purpose: "Operations and incident coordination"
+    admit: admins_only
+    session_scope: company
+    context_messages: 5
+    app_token: "${EXAMPLE_OPS_APP_TOKEN}"
+    bot_token: "${EXAMPLE_OPS_BOT_TOKEN}"
+mcp:
+  erpnext:
+    url: https://erp.example.invalid/api/v2/mcp
+    description: Operate Example ERPNext records
+    speaker_login: sign-in
+members:
+  alex:
+    name: Alex Example
+    email: alex@example.invalid
+    credentials:
+      erpnext: "${EXAMPLE_ALEX_ERP_KEY}"
+webhooks:
+  erp:
+    secret: "${EXAMPLE_ERP_WEBHOOK_SECRET}"
