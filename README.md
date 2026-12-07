@@ -32,7 +32,7 @@ toolchain, pipelines just push buttons.
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
 `self-test-dep-pr-review.yml`, `self-test-bench.yml`,
-`self-test-company-skill.yml`.
+`self-test-company-skill.yml`, `self-test-judged-release.yml`.
 
 Shared config, not workflows:
 
