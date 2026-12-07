@@ -191,10 +191,10 @@ def _run_pipeline(
     )
 
 
-def _rendered_notes(result: PipelineResult) -> dict[str, str]:
+def _rendered_notes(result: PipelineResult) -> dict[str, list[str]]:
     notes = (result.handoff_dir / "release-notes.md").read_text(encoding="utf-8")
     assert (result.handoff_dir / "github-release-body.md").read_text(encoding="utf-8") == notes
-    return {"release_notes": notes, "step_summary": result.step_summary}
+    return {"release_notes": notes.split("\n"), "step_summary": result.step_summary.split("\n")}
 
 
 @pytest.mark.functional
@@ -231,7 +231,7 @@ def test_none_classification_hands_over_no_version(tmp_path: Path, snapshot: Any
     assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"]) == ("false", "", "")
     assert (res.decide_out["decision_mode"], res.decide_out["classification"]) == ("no-release", "none")
     assert not (res.handoff_dir / "release-notes.md").exists()
-    assert res.step_summary == snapshot
+    assert res.step_summary.split("\n") == snapshot
 
 
 @pytest.mark.functional
@@ -245,7 +245,7 @@ def test_invalid_judgment_or_summary_fails_without_version(tmp_path: Path, snaps
     assert res.guard_rc == 0 and res.judge_rc != 0 and res.judge_out["valid"] == "false" and res.decide_rc != 0
     assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"]) == ("false", "", "")
     assert not (res.handoff_dir / "release-notes.md").exists() and not (res.handoff_dir / "release-handoff.json").exists()
-    assert {"step_summary": res.step_summary, "stderr": res.decide_stderr} == snapshot
+    assert {"step_summary": res.step_summary.split("\n"), "stderr": res.decide_stderr.split("\n")} == snapshot
 
 
 @pytest.mark.functional
@@ -310,7 +310,7 @@ def test_no_change_skips_claude_without_version(tmp_path: Path, snapshot: Any) -
     assert res.guard_rc == 0 and res.decide_rc == 0 and res.judge_rc is None and not sentinel.exists() and not res.evidence_dir.exists()
     assert (res.capture_out["decision_mode"], res.capture_out["ai_task"]) == ("no-change", "none")
     assert (res.decide_out["released"], res.decide_out["version"], res.decide_out["tag"], res.decide_out["decision_mode"]) == ("false", "", "", "no-change")
-    assert res.step_summary == snapshot
+    assert res.step_summary.split("\n") == snapshot
 
 
 @pytest.mark.functional
@@ -319,4 +319,4 @@ def test_unpaired_version_or_summary_fails_at_admission(tmp_path: Path, snapshot
     repo = _init_repo(tmp_path)
     res = _run_pipeline(tmp_path, repo, releases=BASE_RELEASES, tags=BASE_TAGS, version_input="1.0.0", summary_input="   \t\n ")
     assert res.guard_rc != 0 and res.guard_out == {}
-    assert res.guard_stderr == snapshot
+    assert res.guard_stderr.split("\n") == snapshot

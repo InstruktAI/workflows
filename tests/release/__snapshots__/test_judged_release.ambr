@@ -1,169 +1,169 @@
 # serializer version: 1
 # name: test_dry_run_emits_release_outputs_with_dry_run_signal
   dict({
-    'release_notes': '''
-      # Release v0.2.1
-      
-      Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)
-      
-      ## Summary
-      
-      Fixed default greeting formatting in `greet()`.
-      
-      ## Commits
-      
-      - `5d5753a` feat: support custom greeting target
-  
-    ''',
-    'step_summary': '''
-      ## Judged Release Decision
-      
-      - Mode: `judged` (operation: `dry-run`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-      
-      | Valid | Category | Reason |
-      | --- | --- | --- |
-      | true | ok |  |
-      
-      Decided release `v0.2.1` (version `0.2.1`, dry-run: `true`).
-  
-    ''',
+    'release_notes': list([
+      '# Release v0.2.1',
+      '',
+      'Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)',
+      '',
+      '## Summary',
+      '',
+      'Fixed default greeting formatting in `greet()`.',
+      '',
+      '## Commits',
+      '',
+      '- `5d5753a` feat: support custom greeting target',
+      '',
+    ]),
+    'step_summary': list([
+      '## Judged Release Decision',
+      '',
+      '- Mode: `judged` (operation: `dry-run`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+      '',
+      '| Valid | Category | Reason |',
+      '| --- | --- | --- |',
+      '| true | ok |  |',
+      '',
+      'Decided release `v0.2.1` (version `0.2.1`, dry-run: `true`).',
+      '',
+    ]),
   })
 # ---
 # name: test_first_release_uses_declared_version_with_claude_summary
   dict({
-    'release_notes': '''
-      # Release v0.1.0
-      
-      Commit: `5d5753a6a56b`
-      
-      ## Summary
-      
-      Initial public release introducing the `greet()` helper with customizable target names.
-      
-      ## Commits
-      
-      - `5d5753a` feat: support custom greeting target
-      - `8fd01c2` feat: initial greeting helper
-  
-    ''',
-    'step_summary': '''
-      ## Judged Release Decision
-      
-      - Mode: `first-release` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-      
-      | Valid | Category | Reason |
-      | --- | --- | --- |
-      | true | ok |  |
-      
-      Decided release `v0.1.0` (version `0.1.0`, dry-run: `false`).
-  
-    ''',
+    'release_notes': list([
+      '# Release v0.1.0',
+      '',
+      'Commit: `5d5753a6a56b`',
+      '',
+      '## Summary',
+      '',
+      'Initial public release introducing the `greet()` helper with customizable target names.',
+      '',
+      '## Commits',
+      '',
+      '- `5d5753a` feat: support custom greeting target',
+      '- `8fd01c2` feat: initial greeting helper',
+      '',
+    ]),
+    'step_summary': list([
+      '## Judged Release Decision',
+      '',
+      '- Mode: `first-release` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+      '',
+      '| Valid | Category | Reason |',
+      '| --- | --- | --- |',
+      '| true | ok |  |',
+      '',
+      'Decided release `v0.1.0` (version `0.1.0`, dry-run: `false`).',
+      '',
+    ]),
   })
 # ---
 # name: test_invalid_judgment_or_summary_fails_without_version
   dict({
-    'stderr': '''
-      ::error::claude: invalid-report - judge report incomplete or missing required non-empty fields
-      ::error::Claude failed to return a valid judgment
-  
-    ''',
-    'step_summary': '''
-      ## Judged Release Decision
-      
-      - Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-      
-      | Valid | Category | Reason |
-      | --- | --- | --- |
-      | false | invalid-report | judge report incomplete or missing required non-empty fields |
-      
-      Claude failed to return a valid judgment
-  
-    ''',
+    'stderr': list([
+      '::error::claude: invalid-report - judge report incomplete or missing required non-empty fields',
+      '::error::Claude failed to return a valid judgment',
+      '',
+    ]),
+    'step_summary': list([
+      '## Judged Release Decision',
+      '',
+      '- Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+      '',
+      '| Valid | Category | Reason |',
+      '| --- | --- | --- |',
+      '| false | invalid-report | judge report incomplete or missing required non-empty fields |',
+      '',
+      'Claude failed to return a valid judgment',
+      '',
+    ]),
   })
 # ---
 # name: test_judged_release_decides_version_and_handoff
   dict({
-    'release_notes': '''
-      # Release v0.3.0
-      
-      Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)
-      
-      ## Summary
-      
-      Added an optional `name` parameter to `greet()` so callers can customize the greeting target.
-      
-      ## Commits
-      
-      - `5d5753a` feat: support custom greeting target
-  
-    ''',
-    'step_summary': '''
-      ## Judged Release Decision
-      
-      - Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-      
-      | Valid | Category | Reason |
-      | --- | --- | --- |
-      | true | ok |  |
-      
-      Decided release `v0.3.0` (version `0.3.0`, dry-run: `false`).
-  
-    ''',
+    'release_notes': list([
+      '# Release v0.3.0',
+      '',
+      'Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)',
+      '',
+      '## Summary',
+      '',
+      'Added an optional `name` parameter to `greet()` so callers can customize the greeting target.',
+      '',
+      '## Commits',
+      '',
+      '- `5d5753a` feat: support custom greeting target',
+      '',
+    ]),
+    'step_summary': list([
+      '## Judged Release Decision',
+      '',
+      '- Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+      '',
+      '| Valid | Category | Reason |',
+      '| --- | --- | --- |',
+      '| true | ok |  |',
+      '',
+      'Decided release `v0.3.0` (version `0.3.0`, dry-run: `false`).',
+      '',
+    ]),
   })
 # ---
 # name: test_no_change_skips_claude_without_version
-  '''
-  ## Judged Release Decision
-  
-  - Mode: `no-change` (operation: `release`, commit: `8fd01c29e60150460a11697ef6a8a561ae214e81`)
-  
-  No new commits since baseline `0.2.0` (`8fd01c29e60150460a11697ef6a8a561ae214e81`).
-  
-  '''
+  list([
+    '## Judged Release Decision',
+    '',
+    '- Mode: `no-change` (operation: `release`, commit: `8fd01c29e60150460a11697ef6a8a561ae214e81`)',
+    '',
+    'No new commits since baseline `0.2.0` (`8fd01c29e60150460a11697ef6a8a561ae214e81`).',
+    '',
+  ])
 # ---
 # name: test_none_classification_hands_over_no_version
-  '''
-  ## Judged Release Decision
-  
-  - Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-  
-  | Valid | Category | Reason |
-  | --- | --- | --- |
-  | true | ok |  |
-  
-  Claude classified changes as `none`; no release warranted.
-  
-  '''
+  list([
+    '## Judged Release Decision',
+    '',
+    '- Mode: `judged` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+    '',
+    '| Valid | Category | Reason |',
+    '| --- | --- | --- |',
+    '| true | ok |  |',
+    '',
+    'Claude classified changes as `none`; no release warranted.',
+    '',
+  ])
 # ---
 # name: test_stated_version_and_summary_skips_claude
   dict({
-    'release_notes': '''
-      # Release v1.0.0
-      
-      Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)
-      
-      ## Summary
-      
-      First stable 1.0.0 release with customizable greetings.
-      
-      ## Commits
-      
-      - `5d5753a` feat: support custom greeting target
-  
-    ''',
-    'step_summary': '''
-      ## Judged Release Decision
-      
-      - Mode: `stated` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)
-      
-      Decided release `v1.0.0` (version `1.0.0`, dry-run: `false`).
-  
-    ''',
+    'release_notes': list([
+      '# Release v1.0.0',
+      '',
+      'Interval: `8fd01c29e601..5d5753a6a56b` (baseline `0.2.0`)',
+      '',
+      '## Summary',
+      '',
+      'First stable 1.0.0 release with customizable greetings.',
+      '',
+      '## Commits',
+      '',
+      '- `5d5753a` feat: support custom greeting target',
+      '',
+    ]),
+    'step_summary': list([
+      '## Judged Release Decision',
+      '',
+      '- Mode: `stated` (operation: `release`, commit: `5d5753a6a56b0d2a1f6cc58dbf0eeaa34274c0de`)',
+      '',
+      'Decided release `v1.0.0` (version `1.0.0`, dry-run: `false`).',
+      '',
+    ]),
   })
 # ---
 # name: test_unpaired_version_or_summary_fails_at_admission
-  '''
-  ::error::guard rejected run: explicit version requires a non-blank summary input; provide both version and summary together
-  
-  '''
+  list([
+    '::error::guard rejected run: explicit version requires a non-blank summary input; provide both version and summary together',
+    '',
+  ])
 # ---
