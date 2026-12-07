@@ -35,12 +35,13 @@ def _instrukt_bin() -> Path:
     return Path(found).resolve()
 
 
-def _snapshot(root: Path) -> dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.relative_to(root).parts}
-
-
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+
+
+def _commit_all(repo: Path, message: str) -> None:
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", message)
 
 
 def _cli(script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -59,14 +60,16 @@ class NativeCompanySkillTest(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertTrue(res.stderr.strip())
 
+    def _assert_clean_worktree(self, repo: Path) -> None:
+        self.assertFalse(_git(repo, "status", "--porcelain=v1", "-uall").stdout)
+
     def _init_repo(self, fixture: Path, name: str = "company-example", *, with_remote: bool = False) -> tuple[Path, Path | None]:
         home = self.tmp / name
         shutil.copytree(fixture, home)
         _git(home, "init", "-q", "-b", "main")
         _git(home, "config", "user.name", "Test")
         _git(home, "config", "user.email", "test@example.invalid")
-        _git(home, "add", "--all")
-        _git(home, "commit", "-q", "-m", "initial")
+        _commit_all(home, "initial")
         if not with_remote:
             return home, None
         remote = self.tmp / f"{name}.git"
@@ -97,6 +100,7 @@ class NativeCompanySkillTest(unittest.TestCase):
 
         run1 = _cli("publish.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
         self.assertEqual(run1.returncode, 0, run1.stderr)
+        self._assert_clean_worktree(home)
         head1 = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
         self.assertEqual(int(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip()), 1)
         changed = _git(remote, "diff", "--name-only", f"{base_sha}..{head1}").stdout.splitlines()
@@ -105,7 +109,9 @@ class NativeCompanySkillTest(unittest.TestCase):
 
         # Exact byte parity against a reference render with rotated secret refs proves both
         # native command parity and non-interference (zero secrets enter rendered outputs).
-        self.assertEqual((home / ENTRYPOINT).read_bytes(), (ref_home / ENTRYPOINT).read_bytes())
+        agents_after_run1 = (home / ENTRYPOINT).read_bytes()
+        catalog_after_run1 = (home / CATALOG).read_bytes()
+        self.assertEqual(agents_after_run1, (ref_home / ENTRYPOINT).read_bytes())
         self.assertEqual((home / "skills/example/SKILL.md").read_bytes(), (ref_home / "skills/example/SKILL.md").read_bytes())
         self.assertEqual(
             (home / "skills/example/references/project/company-example/concept/systems.md").read_bytes(),
@@ -114,56 +120,54 @@ class NativeCompanySkillTest(unittest.TestCase):
         self.assertEqual((home / MASTER).read_bytes(), before_master)
         self.assertEqual((home / "plugins/example/.claude-plugin/plugin.json").read_bytes(), before_plugin)
 
-        plugins = {p["name"]: p for p in json.loads((home / CATALOG).read_text())["plugins"]}
+        plugins = {p["name"]: p for p in json.loads(catalog_after_run1)["plugins"]}
         ref_plugins = {p["name"]: p for p in json.loads((ref_home / CATALOG).read_text())["plugins"]}
         self.assertEqual(plugins["erpnext"], expected_erpnext)
         self.assertEqual(plugins["example"], ref_plugins["example"])
         after_ver = tuple(int(n) for n in plugins["example"]["version"].split("."))
         self.assertEqual(after_ver, (before_ver[0], before_ver[1], before_ver[2] + 1))
 
-        snap_after_run1 = _snapshot(home)
         run2 = _cli("publish.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
         self.assertEqual(run2.returncode, 0, run2.stderr)
-        self.assertEqual(_snapshot(home), snap_after_run1)
+        self._assert_clean_worktree(home)
         self.assertEqual(_git(remote, "rev-parse", "refs/heads/main").stdout.strip(), head1)
-        run2_ver = tuple(int(n) for n in {p["name"]: p for p in json.loads((home / CATALOG).read_text())["plugins"]}["example"]["version"].split("."))
-        self.assertEqual(run2_ver, after_ver)
+        self.assertEqual((home / ENTRYPOINT).read_bytes(), agents_after_run1)
+        self.assertEqual((home / CATALOG).read_bytes(), catalog_after_run1)
 
     def test_native_check_read_only_on_unrendered_and_lagging_branch(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE)
-        before = _snapshot(home)
         res = _cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt))
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(_snapshot(home), before)
+        self._assert_clean_worktree(home)
 
         doc = home / "docs/project/concept/company.md"
         doc.write_text(doc.read_text() + "\nAdditional branch edit without re-rendering AGENTS.md.\n")
-        after_edit = _snapshot(home)
+        _commit_all(home, "branch edit")
         res2 = _cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt))
         self.assertEqual(res2.returncode, 0, res2.stderr)
-        self.assertEqual(_snapshot(home), after_edit)
+        self._assert_clean_worktree(home)
 
     def test_native_check_fails_when_docs_validate_finds_invalid_snippet(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE, "bad-validate")
         (home / "docs/project/concept/extra.md").write_text("---\ndescription: Incomplete snippet.\n---\n\n# Extra — Concept\n\n## What\n\nOnly what.\n")
-        before = _snapshot(home)
+        _commit_all(home, "add invalid snippet")
         self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
-        self.assertEqual(_snapshot(home), before)
+        self._assert_clean_worktree(home)
 
     def test_native_check_fails_when_compressed_units_are_owed(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE, "bad-units")
         idx = home / "docs/project/index.yaml"
         idx.write_text(idx.read_text().replace("compression: off\n", ""))
-        before = _snapshot(home)
+        _commit_all(home, "require compressed units")
         self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
-        self.assertEqual(_snapshot(home), before)
+        self._assert_clean_worktree(home)
 
     def test_native_check_fails_when_company_config_is_missing(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE, "bad-company")
         (home / "company.yaml").unlink()
-        before = _snapshot(home)
+        _commit_all(home, "remove company.yaml")
         self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
-        self.assertEqual(_snapshot(home), before)
+        self._assert_clean_worktree(home)
 
     def test_native_publish_refuses_out_of_scope_dirty_paths(self) -> None:
         home, remote = self._init_repo(NATIVE_FIXTURE, "dirty-native", with_remote=True)
@@ -176,7 +180,9 @@ class NativeCompanySkillTest(unittest.TestCase):
     def test_native_mode_refuses_fallback_to_legacy_when_index_missing(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE, "no-fallback")
         (home / "docs/project/index.yaml").unlink()
+        _commit_all(home, "remove index")
         self._assert_fails(_cli("check.py", "--root", str(home), "--instrukt-bin", str(self.instrukt), "--name", "Example", "--slug", "example"))
+        self._assert_clean_worktree(home)
 
     def test_release_prepare_emits_legacy_mode_without_network(self) -> None:
         gh_out = self.tmp / "github_output.txt"
@@ -216,27 +222,27 @@ class NativeCompanySkillTest(unittest.TestCase):
         home, remote = self._init_repo(LEGACY_FIXTURE, "legacy-home", with_remote=True)
         assert remote is not None
         expected_other = json.loads((home / CATALOG).read_text())["plugins"][0]
-        before = _snapshot(home)
 
         chk = _cli("check.py", "--root", str(home), "--name", "Example", "--slug", "example")
         self.assertEqual(chk.returncode, 0, chk.stderr)
-        self.assertEqual(_snapshot(home), before)
+        self._assert_clean_worktree(home)
 
         people = home / "docs/people.md"
         people.write_text(people.read_text() + "\n- Sam Example joined.\n")
-        _git(home, "add", "docs/people.md")
-        _git(home, "commit", "-q", "-m", "edit doc")
+        _commit_all(home, "edit doc")
         _git(home, "push", "-q", "origin", "main")
         base_sha = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
 
         pub1 = _cli("publish.py", "--root", str(home), "--name", "Example", "--slug", "example", "--ref", "refs/heads/main")
         self.assertEqual(pub1.returncode, 0, pub1.stderr)
+        self._assert_clean_worktree(home)
         head1 = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
         self.assertEqual(int(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip()), 1)
         self.assertEqual(json.loads((home / CATALOG).read_text())["plugins"][0], expected_other)
 
         pub2 = _cli("publish.py", "--root", str(home), "--name", "Example", "--slug", "example", "--ref", "refs/heads/main")
         self.assertEqual(pub2.returncode, 0, pub2.stderr)
+        self._assert_clean_worktree(home)
         self.assertEqual(_git(remote, "rev-parse", "refs/heads/main").stdout.strip(), head1)
 
     def test_legacy_publish_requires_company_name(self) -> None:
