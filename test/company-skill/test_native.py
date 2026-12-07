@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts" / "company-skill"
 NATIVE_FIXTURE = REPO / "test" / "fixtures" / "company-skill-native"
 LEGACY_FIXTURE = REPO / "test" / "fixtures" / "company-skill"
-SECRET_ROTATIONS = (
+ENV_VAR_SUBSTITUTIONS = (
     ("EXAMPLE_OPS_APP_TOKEN", "ROTATED_OPS_APP_TOKEN"),
     ("EXAMPLE_OPS_BOT_TOKEN", "ROTATED_OPS_BOT_TOKEN"),
     ("EXAMPLE_ALEX_ERP_KEY", "ROTATED_ALEX_ERP_KEY"),
@@ -84,7 +84,7 @@ class NativeCompanySkillTest(unittest.TestCase):
         ref_home, _ = self._init_repo(NATIVE_FIXTURE, "ref-render")
         ref_company = ref_home / "company.yaml"
         rotated_yaml = ref_company.read_text()
-        for old, new in SECRET_ROTATIONS:
+        for old, new in ENV_VAR_SUBSTITUTIONS:
             rotated_yaml = rotated_yaml.replace(old, new)
         ref_company.write_text(rotated_yaml)
         with tempfile.TemporaryDirectory(prefix="instrukt-ref-home-") as ref_ihome:
