@@ -242,14 +242,11 @@ job expressions live in their executable owners rather than being copied here.
   commit SHA with a version comment (`actionlint.yml`, `scripts/check-pins.py`);
   the downloaded `claude` binary is version- and SHA-256-pinned and cached via
   SHA-pinned `actions/cache`.
-- **Verification without an unapproved test corpus (`sdlc/policy/testing`,
-  `sdlc/policy/python/testing`, `sdlc/policy/live-verification`):** No
-  persistent helper unit-test suite is authored without a project
-  test-authorship opt-in. Verification relies on standing repo gates
-  (`actionlint.yml`, `scripts/check-pins.py`, `shellcheck`,
-  `instrukt docs validate`), `project/workflows/policy/reliability-checklist`
-  event-path and sender verification, and delivery-time live behavioral
-  verification.
+- **Scenario-bound functional acceptance testing and live verification (`sdlc/policy/testing`, `sdlc/policy/python/testing`, `sdlc/concept/functional-test-boundary`, `sdlc/policy/live-verification`):**
+  - Test authorship applies by default under `sdlc/policy/testing` (no project opt-out ruling exists), while helper unit-test suites remain forbidden (`sdlc/policy/python/testing` Rule 1) and `scripts/judged-release/judge_logic.py` stays 100% stdlib-only with zero runtime dependencies.
+  - `tests/release/test_judged_release.py` mirrors `project/workflows/spec/feature/release/judged-release` and binds every scenario 1:1 with `@pytest.mark.functional` and `@pytest.mark.spec`, driving the real `scripts/judged-release/` pipeline (`guard.sh`, `capture.sh`, `run-claude.sh`, `decide.sh`, `judge_logic.py`) against temporary Git repositories while faking only external process/network boundaries (`gh` and `claude` executables on `PATH`).
+  - The minimal test harness consists of a root `pyproject.toml` and `uv.lock` declaring dev-only `pytest` and marker/testpath configuration (no runtime dependencies), `.gitignore` exclusions for local virtual-environment and pytest cache directories, and `.github/workflows/self-test-judged-release.yml` using SHA-pinned `actions/checkout` and `astral-sh/setup-uv` to execute `uv run --locked pytest -m functional`.
+  - Standing repository gates (`actionlint.yml`, `scripts/check-pins.py`, `shellcheck`, `instrukt docs validate`), `project/workflows/policy/reliability-checklist` event-path and sender verification, and hosted live verification (`project/workflows/spec/verification-substrate`, `verification/`) remain unchanged alongside the functional acceptance suite.
 
 ## Primary flows
 
