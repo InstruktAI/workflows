@@ -1,20 +1,27 @@
 name: company-skill-check
 
-# Validates a company's knowledge documents without writing anything: renders
-# them in memory with the same renderer company-skill.yml publishes with and
-# fails on any finding. Meant for a pull request; it needs read access only.
-# The committed rendering on a branch may lag; company-skill.yml brings it
-# current once the change reaches the default branch.
+# Read-only pull request validation for native and legacy company repositories.
+# Committed AGENTS.md and skills/<key>/ on a branch may lag; company-skill.yml
+# regenerates them once the change reaches the default branch.
 
 on:
   workflow_call:
     inputs:
       company-name:
-        description: The company's name as people write it, such as Example
+        description: Legacy company name (optional for native instrukt.yaml repositories)
         type: string
-        required: true
+        required: false
+        default: ''
       company-slug:
-        description: The <slug> of the repository name company-<slug>; taken from the calling repository's name when empty
+        description: Legacy company slug (defaults from company-<slug> when empty)
+        type: string
+        default: ''
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
         type: string
         default: ''
 
@@ -31,16 +38,37 @@ jobs:
         with:
           path: company
           persist-credentials: false
-      # An empty job.workflow_* would check out the caller instead, which has
-      # no scripts/company-skill/, so the next step fails closed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: pipeline
           persist-credentials: false
+      - name: Detect mode and resolve instrukt release
+        id: prepare
+        env:
+          INSTRUKT_VERSION: ${{ inputs.instrukt-version }}
+          INSTRUKT_CHANNEL: ${{ inputs.instrukt-channel }}
+        run: python3 -I pipeline/scripts/company-skill/release.py prepare --root company --version "$INSTRUKT_VERSION" --channel "$INSTRUKT_CHANNEL" --github-output "$GITHUB_OUTPUT"
+      - name: Cache instrukt binary
+        if: steps.prepare.outputs.mode == 'native'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/instrukt-bin
+          key: ${{ steps.prepare.outputs.cache-key }}
+      - name: Install verified instrukt binary
+        if: steps.prepare.outputs.mode == 'native'
+        env:
+          TAG: ${{ steps.prepare.outputs.release-tag }}
+          ASSET: ${{ steps.prepare.outputs.asset-name }}
+          SHA256: ${{ steps.prepare.outputs.asset-sha256 }}
+          EXPECTED_VERSION: ${{ steps.prepare.outputs.expected-version }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: python3 -I pipeline/scripts/company-skill/release.py install --tag "$TAG" --asset "$ASSET" --sha256 "$SHA256" --expected-version "$EXPECTED_VERSION" --bin-dir "$RUNNER_TEMP_DIR/instrukt-bin"
       - name: Validate the documents
         env:
+          MODE: ${{ steps.prepare.outputs.mode }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
           NAME: ${{ inputs.company-name }}
           SLUG: ${{ inputs.company-slug }}
-        run: python3 -I pipeline/scripts/company-skill/render.py --root company --name "$NAME" --slug "$SLUG" --repository "$GITHUB_REPOSITORY" --validate
+        run: python3 -I pipeline/scripts/company-skill/check.py --root company --mode "$MODE" --instrukt-bin "$RUNNER_TEMP_DIR/instrukt-bin/instrukt" --name "$NAME" --slug "$SLUG" --repository "$GITHUB_REPOSITORY"

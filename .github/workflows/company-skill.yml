@@ -1,31 +1,29 @@
 name: company-skill
 
-# Publishes a company's knowledge. The company's repository is its home:
-# `AGENTS.master.md` at the root and the documents under `docs/`. This
-# renders them into the committed `AGENTS.md`, the company's Claude plugin
-# under `plugins/<slug>/` (its version raised whenever the rendering changes)
-# and the plugin's entry in `.claude-plugin/marketplace.json`, and commits and
-# pushes the result only when it changed. The caller's job grants
-# `contents: write`; a pull request's check uses company-skill-check.yml,
-# which needs read access only.
-#
-# The scripts come from the commit this workflow was loaded from, so they
-# always match the version the caller pinned. scripts/company-skill/render.py
-# stands in for the instrukt command that will render company skills; that
-# command can replace it here without any change in a company's repository.
-#
-# The push is made with the caller's GITHUB_TOKEN, and GitHub starts no
-# workflow from a push made with that token, so publishing does not loop.
+# Publishes a company's knowledge and commits/pushes only when changed.
+# Native Instrukt company repositories (instrukt.yaml with company_repository: true)
+# render AGENTS.md via `instrukt docs render` and skills/<key>/ + catalog via
+# `instrukt docs skills`. Legacy AGENTS.master.md repositories use render.py.
+# Pushes use the caller's GITHUB_TOKEN (starts no follow-up workflow).
 
 on:
   workflow_call:
     inputs:
       company-name:
-        description: The company's name as people write it, such as Example
+        description: Legacy company name (optional for native instrukt.yaml repositories)
         type: string
-        required: true
+        required: false
+        default: ''
       company-slug:
-        description: The <slug> of the repository name company-<slug>; taken from the calling repository's name when empty
+        description: Legacy company slug (defaults from company-<slug> when empty)
+        type: string
+        default: ''
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
         type: string
         default: ''
 
@@ -38,16 +36,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: company
-      # An empty job.workflow_* would check out the caller instead, which has
-      # no scripts/company-skill/, so the next step fails closed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: pipeline
           persist-credentials: false
+      - name: Detect mode and resolve instrukt release
+        id: prepare
+        env:
+          INSTRUKT_VERSION: ${{ inputs.instrukt-version }}
+          INSTRUKT_CHANNEL: ${{ inputs.instrukt-channel }}
+        run: python3 -I pipeline/scripts/company-skill/release.py prepare --root company --version "$INSTRUKT_VERSION" --channel "$INSTRUKT_CHANNEL" --github-output "$GITHUB_OUTPUT"
+      - name: Cache instrukt binary
+        if: steps.prepare.outputs.mode == 'native'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/instrukt-bin
+          key: ${{ steps.prepare.outputs.cache-key }}
+      - name: Install verified instrukt binary
+        if: steps.prepare.outputs.mode == 'native'
+        env:
+          TAG: ${{ steps.prepare.outputs.release-tag }}
+          ASSET: ${{ steps.prepare.outputs.asset-name }}
+          SHA256: ${{ steps.prepare.outputs.asset-sha256 }}
+          EXPECTED_VERSION: ${{ steps.prepare.outputs.expected-version }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: python3 -I pipeline/scripts/company-skill/release.py install --tag "$TAG" --asset "$ASSET" --sha256 "$SHA256" --expected-version "$EXPECTED_VERSION" --bin-dir "$RUNNER_TEMP_DIR/instrukt-bin"
       - name: Render and publish when changed
         env:
+          MODE: ${{ steps.prepare.outputs.mode }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
           NAME: ${{ inputs.company-name }}
           SLUG: ${{ inputs.company-slug }}
-        run: python3 -I pipeline/scripts/company-skill/publish.py --root company --name "$NAME" --slug "$SLUG" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF"
+        run: python3 -I pipeline/scripts/company-skill/publish.py --root company --mode "$MODE" --instrukt-bin "$RUNNER_TEMP_DIR/instrukt-bin/instrukt" --name "$NAME" --slug "$SLUG" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF"
