@@ -20,3 +20,8 @@ paths:
   .github/workflows/company-skill-check.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/judged-release.yml:
+    ignore:
+      # Same job-context properties: scripts/judged-release is checked out from
+      # the commit this reusable workflow was loaded from.
+      - 'property "workflow_(repository|sha)" is not defined'
