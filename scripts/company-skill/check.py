@@ -23,11 +23,9 @@ NATIVE_CHECK_COMMANDS: tuple[tuple[str, ...], ...] = (
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--mode", default="")
     parser.add_argument("--instrukt-bin", type=Path, default=None)
-    parser.add_argument("--name", default="")
-    parser.add_argument("--slug", default="")
-    parser.add_argument("--repository", default="")
+    for flag in ("--mode", "--name", "--slug", "--repository"):
+        parser.add_argument(flag, default="")
     args = parser.parse_args()
     root = args.root.resolve()
     try:

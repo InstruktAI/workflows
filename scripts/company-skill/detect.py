@@ -46,12 +46,15 @@ def _parse_yaml(path: Path) -> object:
         raise DetectionError(f"{path.name}: invalid JSON from yq: {error}") from error
 
 
+def _is_regular_file(path: Path) -> bool:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise DetectionError(f"{path.name} must be a regular file")
+    return path.is_file()
+
+
 def detect_repo(root: Path) -> DetectedRepo:
     """Classify a checkout as native (instrukt.yaml) or legacy (AGENTS.master.md)."""
-    config = root / CONFIG
-    if config.is_symlink() or (config.exists() and not config.is_file()):
-        raise DetectionError(f"{CONFIG} must be a regular file")
-    if config.is_file():
+    if _is_regular_file(config := root / CONFIG):
         doc = _parse_yaml(config)
         if not isinstance(doc, dict):
             raise DetectionError(f"{CONFIG} must contain a YAML mapping")
@@ -63,10 +66,7 @@ def detect_repo(root: Path) -> DetectedRepo:
             if not isinstance(project, str) or not project.startswith(COMPANY_PREFIX) or not SLUG.match(key := project.removeprefix(COMPANY_PREFIX)):
                 raise DetectionError(f"{CONFIG}: project must be '{COMPANY_PREFIX}<slug>'")
             return DetectedRepo(RepoMode.NATIVE, key)
-    master = root / MASTER
-    if master.is_symlink() or (master.exists() and not master.is_file()):
-        raise DetectionError(f"{MASTER} must be a regular file")
-    if master.is_file():
+    if _is_regular_file(root / MASTER):
         return DetectedRepo(RepoMode.LEGACY, "")
     raise DetectionError(f"neither native {CONFIG} nor legacy {MASTER} found in {root}")
 

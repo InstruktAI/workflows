@@ -117,8 +117,7 @@ def _resolve_channel_and_tag(version_raw: str, channel_raw: str) -> tuple[Releas
 def _parse_checksums(text: str, channel: ReleaseChannel, tag: str, target: str) -> ReleaseAsset:
     matches, expected_stable = [], f"instrukt-{tag}-{target}.tar.gz"
     for line in (raw.strip() for raw in text.splitlines() if raw.strip()):
-        parts = line.split()
-        if len(parts) != 2:
+        if len(parts := line.split()) != 2:
             raise ReleaseError(f"malformed SHA256SUMS line: {line}")
         digest, filename = parts
         if (filename.startswith("instrukt-v") and filename.endswith(f"-{target}.tar.gz")) if channel is ReleaseChannel.EDGE else (filename == expected_stable):
@@ -131,7 +130,7 @@ def _parse_checksums(text: str, channel: ReleaseChannel, tag: str, target: str) 
 
 
 def _write_output(path: Path | None, values: dict[str, str]) -> None:
-    if any("\n" in k or "\r" in k or "\n" in v or "\r" in v for k, v in values.items()):
+    if any("\n" in s or "\r" in s for pair in values.items() for s in pair):
         raise ReleaseError("invalid newline in github output field")
     if path is not None:
         with path.open("a", encoding="utf-8") as handle:
@@ -154,16 +153,14 @@ def _extract_verified_binary(archive_path: Path, asset: str, work_dir: Path) -> 
     try:
         with tarfile.open(archive_path, "r:gz") as tar:
             for m in tar.getmembers():
+                clean = m.name.rstrip("/")
                 if not (m.isfile() or m.isdir()) or m.name.startswith("/") or "\\" in m.name or ".." in Path(m.name).parts:
                     raise ReleaseError(f"archive {asset} contains unsafe entry: {m.name}")
-                clean = m.name.rstrip("/")
-                if m.isdir() and clean == stem:
-                    continue
                 if m.isfile() and clean == f"{stem}/instrukt" and binary_member is None:
                     binary_member = m
                 elif m.isfile() and clean == f"{stem}/README.md":
                     readme_count += 1
-                else:
+                elif not (m.isdir() and clean == stem):
                     raise ReleaseError(f"archive {asset} contains unexpected entry: {m.name}")
             if binary_member is None or readme_count != 1 or (extracted := tar.extractfile(binary_member)) is None:
                 raise ReleaseError(f"archive {asset} has incomplete layout")
@@ -176,20 +173,15 @@ def _extract_verified_binary(archive_path: Path, asset: str, work_dir: Path) -> 
 
 
 def prepare(root: Path, version: str, channel: str, github_output: Path | None) -> str:
-    detected = detect_repo(root)
-    if detected.mode is RepoMode.LEGACY:
+    if (detected := detect_repo(root)).mode is RepoMode.LEGACY:
         _write_output(github_output, {"mode": RepoMode.LEGACY.value})
         return "detected legacy company repository; skipping instrukt download"
     resolved_channel, tag = _resolve_channel_and_tag(version, channel)
-    host = (platform.system(), platform.machine())
-    if host not in TARGETS:
+    if (host := (platform.system(), platform.machine())) not in TARGETS:
         raise ReleaseError(f"unsupported platform {host[0]}/{host[1]}")
     with _https_stream(f"{RELEASES_BASE}/download/{tag}/SHA256SUMS") as response:
         rel = _parse_checksums(bytes(response.read()).decode("utf-8"), resolved_channel, tag, TARGETS[host])
-    _write_output(github_output, {
-        "mode": RepoMode.NATIVE.value, "cache-key": f"instrukt-{rel.target}-{rel.sha256}",
-        "release-tag": rel.tag, "asset-name": rel.asset, "asset-sha256": rel.sha256, "expected-version": rel.expected_version,
-    })
+    _write_output(github_output, {"mode": RepoMode.NATIVE.value, "cache-key": f"instrukt-{rel.target}-{rel.sha256}", "release-tag": rel.tag, "asset-name": rel.asset, "asset-sha256": rel.sha256, "expected-version": rel.expected_version})
     return f"detected native '{detected.company_key}'; resolved instrukt {rel.expected_version} ({rel.target})"
 
 
@@ -202,14 +194,14 @@ def install(tag: str, asset: str, sha256: str, expected_version: str, bin_dir: P
     if _version_matches(dest, expected_version):
         return f"using cached instrukt {expected_version} at {dest}"
     with tempfile.TemporaryDirectory(prefix="instrukt-release-") as tmp:
-        work_dir, archive_path, digest = Path(tmp), Path(tmp) / asset, hashlib.sha256()
+        archive_path, digest = Path(tmp) / asset, hashlib.sha256()
         with _https_stream(f"{RELEASES_BASE}/download/{tag}/{asset}") as response, archive_path.open("wb") as handle:
             while chunk := response.read(65536):
                 digest.update(chunk)
                 handle.write(chunk)
         if digest.hexdigest() != sha256:
             raise ReleaseError(f"checksum mismatch for {asset}: expected {sha256}, got {digest.hexdigest()}")
-        unpacked = _extract_verified_binary(archive_path, asset, work_dir)
+        unpacked = _extract_verified_binary(archive_path, asset, Path(tmp))
         if not _version_matches(unpacked, expected_version):
             raise ReleaseError(f"downloaded {asset} failed --version check for 'instrukt {expected_version}'")
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -229,19 +221,15 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     prep, inst = sub.add_parser("prepare"), sub.add_parser("install")
     prep.add_argument("--root", type=Path, required=True)
-    prep.add_argument("--version", default="")
-    prep.add_argument("--channel", default="")
     prep.add_argument("--github-output", type=Path, default=None)
+    for flag in ("--version", "--channel"):
+        prep.add_argument(flag, default="")
     for flag in ("--tag", "--asset", "--sha256", "--expected-version"):
         inst.add_argument(flag, required=True)
     inst.add_argument("--bin-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
-        print(
-            prepare(args.root.resolve(), args.version, args.channel, args.github_output)
-            if args.command == "prepare"
-            else install(args.tag, args.asset, args.sha256, args.expected_version, args.bin_dir.resolve())
-        )
+        print(prepare(args.root.resolve(), args.version, args.channel, args.github_output) if args.command == "prepare" else install(args.tag, args.asset, args.sha256, args.expected_version, args.bin_dir.resolve()))
     except (DetectionError, ReleaseError, UnicodeDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

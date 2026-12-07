@@ -41,19 +41,22 @@ def branch_of(ref: str) -> str:
     return ref.removeprefix("refs/heads/")
 
 
+def _setup_branch(root: Path, ref: str) -> str:
+    branch = branch_of(ref)
+    must(git(root, "config", "user.name", BOT_NAME))
+    must(git(root, "config", "user.email", BOT_EMAIL))
+    return branch
+
+
 def _check_confinement(root: Path, company_key: str) -> None:
     status = git(root, "status", "--porcelain=v1", "-z", "-uall")
     must(status)
-    tokens, paths, idx = status.stdout.split("\0"), [], 0
-    while idx < len(tokens):
-        entry = tokens[idx]
-        idx += 1
-        if not entry:
-            continue
-        paths.append(entry[3:])
-        if ("R" in entry[:2] or "C" in entry[:2]) and idx < len(tokens) and tokens[idx]:
-            paths.append(tokens[idx])
-            idx += 1
+    tokens, paths = iter(status.stdout.split("\0")), []
+    for entry in tokens:
+        if entry:
+            paths.append(entry[3:])
+            if ("R" in entry[:2] or "C" in entry[:2]) and (orig := next(tokens, "")):
+                paths.append(orig)
     allowed, prefix = {ENTRYPOINT, CATALOG}, f"skills/{company_key}/"
     disallowed = [p for p in paths if p not in allowed and not p.startswith(prefix)]
     if disallowed:
@@ -75,9 +78,7 @@ def _commit_and_push(root: Path, branch: str, attempt: int, message: str, *, cle
 
 def publish_native(root: Path, ref: str, instrukt_bin: Path | None) -> str:
     """Render native company knowledge with instrukt and push declared paths when changed."""
-    branch, company_key = branch_of(ref), ""
-    must(git(root, "config", "user.name", BOT_NAME))
-    must(git(root, "config", "user.email", BOT_EMAIL))
+    branch, company_key = _setup_branch(root, ref), ""
     for attempt in range(1, ATTEMPTS + 1):
         detected = detect_repo(root)
         if detected.mode is not RepoMode.NATIVE:
@@ -100,9 +101,7 @@ def publish_native(root: Path, ref: str, instrukt_bin: Path | None) -> str:
 
 def publish(root: Path, name: str, slug: str, ref: str, repository_name: str = "") -> str:
     """Publish the legacy rendering to the branch of ref; what was done, as one line."""
-    branch = branch_of(ref)
-    must(git(root, "config", "user.name", BOT_NAME))
-    must(git(root, "config", "user.email", BOT_EMAIL))
+    branch = _setup_branch(root, ref)
     plugin_json = root / "plugins" / slug / ".claude-plugin" / "plugin.json"
     for attempt in range(1, ATTEMPTS + 1):
         render_into(root, name, slug, repository_name)
@@ -118,11 +117,9 @@ def publish(root: Path, name: str, slug: str, ref: str, repository_name: str = "
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--mode", default="")
     parser.add_argument("--instrukt-bin", type=Path, default=None)
-    parser.add_argument("--name", default="")
-    parser.add_argument("--slug", default="")
-    parser.add_argument("--repository", default="")
+    for flag in ("--mode", "--name", "--slug", "--repository"):
+        parser.add_argument(flag, default="")
     parser.add_argument("--ref", required=True)
     args = parser.parse_args()
     root = args.root.resolve()
