@@ -25,8 +25,8 @@ toolchain, pipelines just push buttons.
 | `deps-audit.yml`       | Dependency safety gates, auto-detected per ecosystem (see below) |
 | `dep-pr-review.yml`    | Provenance and AI code review of each dependency a Renovate PR updates (see below) |
 | `bench.yml`            | CodSpeed benchmarks (Rust, Python) with regression reports on PRs (see below) |
-| `company-skill.yml`    | Render a company's knowledge into its committed `AGENTS.md` and its Claude plugin, publish when changed (see below) |
-| `company-skill-check.yml` | Validate a company's knowledge documents on a pull request, read access only (see below) |
+| `company-skill.yml`    | Render a company's knowledge into `AGENTS.md`, `skills/<key>/` (or legacy `plugins/<slug>/`), and catalog; publish when changed (see below) |
+| `company-skill-check.yml` | Read-only pull request validation for native and legacy company repositories (see below) |
 
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
@@ -343,60 +343,34 @@ jobs:
 
 ## Company knowledge: `company-skill.yml` and `company-skill-check.yml`
 
-A company InstruktAI serves has one private repository, `company-<slug>`,
-which is the company's home: `AGENTS.master.md` at the root is the company's
-knowledge master, and the documents it draws on sit under `docs/`.
-`company-skill.yml` renders them, and nothing else, into:
+A company InstruktAI serves has one private repository, `company-<key>`, which
+is its company home. Both workflows detect the repository mode from the checkout
+with no breaking changes for `@v1` callers:
 
-- `AGENTS.md` at the root, committed: the master with its required reads
-  inlined. `CLAUDE.md` holds only `@./AGENTS.md`, so an agent that checks the
-  repository out, in the cloud too, reads it;
-- `plugins/<slug>/`: a Claude plugin with one skill, `<slug>`, holding the same
-  knowledge. Required reads are inlined in `SKILL.md`; every other document is
-  a file under `references/` the skill lists;
-- the plugin's entry in `.claude-plugin/marketplace.json`, by relative path
-  (`./plugins/<slug>`). Claude's organization sync also accepts private plugin
-  sources in other repositories of the same owner; keeping a company's own
-  plugin as a folder inside its catalog repository is this project's rule, so
-  the company's knowledge and its plugin live in one repository.
-
-Both renderings carry a fixed passage that tells the agent where the knowledge
-comes from: the documents of this repository, which is the company's home
-(checked out at `~/.instrukt/companies/<slug>/` wherever instrukt runs, in a
-container too); that it improves the knowledge by changing those documents and
-committing, never the generated files; and that the change then publishes
-itself. The passage names a location, never a host or an organization.
-
-The rendering is deterministic: the same documents give the same bytes. The
-plugin's `version` in `plugin.json` is raised (patch) whenever its rendering
-changes and kept otherwise, because a Claude client takes a new copy only when
-the version changes. `company-skill.yml` commits and pushes only when
-something changed, with the caller's `GITHUB_TOKEN`; GitHub starts no workflow
-from that push, so there is no loop. A refused push is redone on top of the
-branch, at most three times. Its job needs `contents: write`.
-
-`company-skill-check.yml` is the check for a pull request: it renders the
-documents in memory and fails only on a finding, with read access only. The
-committed rendering on a branch may lag and is brought current once the change
-reaches the default branch.
-
-A document has frontmatter with a `description` and an optional `visibility`,
-`internal` (the default) or `public`. Only the internal skill is rendered
-today; it holds every document. A public document may not link to an internal
-one. A company's knowledge references nothing outside its own documents, and
-the renderer fails on what it can recognise as such a reference: an
-`@`-include, a path starting in a home folder (`~/`), an `instrukt docs` or
-`telec docs` read, an id of the shared `general/` or `sdlc/` doctrine, and a
-relative or absolute link that does not resolve to a document under `docs/`.
-Web addresses and in-page anchors are allowed. That check for references
-outside the company's documents skips fenced code blocks, and the rendering
-leaves their text as written. The check that a public document does not link
-to an internal one reads the whole document, fenced code blocks included.
-
-The scripts, `scripts/company-skill/render.py` and `publish.py`, are checked
-out from the commit the workflow was loaded from. The renderer is the stand-in
-for the instrukt command that will render company skills; that command can
-replace it in these workflows without any change in a company's repository.
+- **Native Instrukt company repositories** (`instrukt.yaml` declares
+  `company_repository: true` and `project: company-<key>`, alongside committed
+  schema-v8 `company.yaml` and `docs/project/index.yaml`): `company-skill.yml`
+  resolves the released `instrukt` binary over HTTPS with `SHA256SUMS`, tar
+  layout, and `--version` verification (cached via `actions/cache` keyed on the
+  archive SHA-256), then renders `AGENTS.md` via `instrukt docs render` and
+  `skills/<key>/` plus `.claude-plugin/marketplace.json` via
+  `instrukt docs skills`. Unrelated catalog entries (such as separately released
+  plugins) are preserved verbatim, and secret references in `company.yaml`
+  never enter rendered output. Staging is strictly confined to `AGENTS.md`,
+  `skills/<key>/`, and `.claude-plugin/marketplace.json`.
+- **Read-only PR validation** (`company-skill-check.yml`, `contents: read`,
+  `persist-credentials: false`): validates native sources
+  (`instrukt docs validate --no-todo-lookup`), compressed units
+  (`instrukt docs units`), `instrukt.yaml` identity, `company.yaml`, and
+  catalog/renderability (`instrukt docs skills --validate`) without writing
+  files. Committed `AGENTS.md` and `skills/<key>/` on a PR branch may lag;
+  `company-skill.yml` brings both current once merged to the default branch.
+- **Deterministic idempotent publication**: running `company-skill.yml` on
+  unchanged sources produces zero diff, zero commits, and keeps the catalog
+  version unchanged. When output changes, the job commits and pushes with the
+  caller's `GITHUB_TOKEN` (starting no follow-up workflow) and retries up to
+  three times on push refusal. Put every workflow that pushes to the default
+  branch in one `main-writer` concurrency group so writers serialize cleanly.
 
 ```yaml
 name: knowledge
@@ -416,8 +390,6 @@ jobs:
     permissions:
       contents: read
     uses: InstruktAI/workflows/.github/workflows/company-skill-check.yml@v1
-    with:
-      company-name: Example
 
   publish:
     if: github.event_name != 'pull_request'
@@ -428,13 +400,31 @@ jobs:
     permissions:
       contents: write
     uses: InstruktAI/workflows/.github/workflows/company-skill.yml@v1
-    with:
-      company-name: Example
 ```
 
-`company-slug` defaults to the `<slug>` of the calling repository's name
-`company-<slug>`. Put every workflow that pushes to the default branch in one
-concurrency group, so they queue instead of racing.
+Optional inputs on both workflows:
+
+- `instrukt-version`: pin a specific stable `instrukt` SemVer release (such as
+  `v0.1.0`; leading `v` optional).
+- `instrukt-channel`: select `stable` or `edge` (defaults to `edge` when neither
+  input is supplied; cannot combine `edge` with `instrukt-version`).
+- `company-name` / `company-slug`: omitted for native repositories (identity
+  comes from `instrukt.yaml`); used by legacy callers below.
+
+### Transition from legacy `AGENTS.master.md` and legacy caller support
+
+Once `instrukt.yaml` declares `company_repository: true`, native mode takes
+precedence even while `AGENTS.master.md` and `plugins/<key>/` remain in the
+repository — the workflow never falls back to `scripts/company-skill/render.py`.
+`instrukt docs skills` carries the patch version forward from
+`plugins/<key>/.claude-plugin/plugin.json` into
+`.claude-plugin/marketplace.json` and leaves legacy files untouched until the
+repository owner removes them.
+
+Repositories without `company_repository: true` that carry `AGENTS.master.md`
+continue running the legacy `render.py` path with no `instrukt` download: pass
+`company-name` (and optional `company-slug`, defaulting from `company-<slug>`),
+rendering `AGENTS.md`, `plugins/<slug>/`, and `.claude-plugin/marketplace.json`.
 
 ## Releasing this repository
 
