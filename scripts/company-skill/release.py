@@ -13,8 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.error
-import urllib.request
+from urllib import error as url_error, request as url_request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,10 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from detect import DetectionError, RepoMode, detect_repo  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 RELEASES_BASE = "https://github.com/InstruktAI/instrukt/releases"
-TARGETS: dict[tuple[str, str], str] = {
-    ("Linux", "x86_64"): "x86_64-unknown-linux-gnu", ("Linux", "aarch64"): "aarch64-unknown-linux-gnu",
-    ("Linux", "arm64"): "aarch64-unknown-linux-gnu", ("Darwin", "arm64"): "aarch64-apple-darwin",
-}
+TARGETS: dict[tuple[str, str], str] = {("Linux", "x86_64"): "x86_64-unknown-linux-gnu", ("Linux", "aarch64"): "aarch64-unknown-linux-gnu", ("Linux", "arm64"): "aarch64-unknown-linux-gnu", ("Darwin", "arm64"): "aarch64-apple-darwin"}
 HEX64, VERSION_RE = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]*$")
 TARGET_RE = "|".join(re.escape(t) for t in sorted(frozenset(TARGETS.values())))
 EDGE_ASSET_RE = re.compile(rf"^instrukt-v([0-9A-Za-z.-]+)-edge\.([0-9a-f]{{12}})-({TARGET_RE})\.tar\.gz$")
@@ -46,6 +42,15 @@ class ReleaseChannel(StrEnum):
     STABLE = "stable"
 
 
+class OutputKey(StrEnum):
+    MODE = "mode"
+    CACHE_KEY = "cache-key"
+    RELEASE_TAG = "release-tag"
+    ASSET_NAME = "asset-name"
+    ASSET_SHA256 = "asset-sha256"
+    EXPECTED_VERSION = "expected-version"
+
+
 @dataclass(frozen=True)
 class ReleaseAsset:
     tag: str
@@ -55,8 +60,8 @@ class ReleaseAsset:
     target: str
 
 
-class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str) -> urllib.request.Request | None:
+class _HttpsOnlyRedirect(url_request.HTTPRedirectHandler):
+    def redirect_request(self, req: url_request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str) -> url_request.Request | None:
         if not newurl.startswith("https://"):
             raise ReleaseError(f"refused non-HTTPS redirect: {newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -68,14 +73,12 @@ def _https_stream(url: str) -> Iterator[HTTPResponse]:
         raise ReleaseError(f"refused non-HTTPS URL: {url}")
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    opener = urllib.request.build_opener(_HttpsOnlyRedirect(), urllib.request.HTTPSHandler(context=ctx))
-    req = urllib.request.Request(url, headers={"User-Agent": "InstruktAI-workflows-company-skill"})
     try:
-        with opener.open(req, timeout=30) as response:
+        with url_request.build_opener(_HttpsOnlyRedirect(), url_request.HTTPSHandler(context=ctx)).open(url_request.Request(url, headers={"User-Agent": "InstruktAI-workflows-company-skill"}), timeout=30) as response:
             if not str(response.geturl()).startswith("https://"):
                 raise ReleaseError(f"refused non-HTTPS final URL: {response.geturl()}")
             yield response
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (url_error.URLError, TimeoutError, OSError) as error:
         raise ReleaseError(f"HTTPS request failed for {url}: {error}") from error
 
 
@@ -101,14 +104,13 @@ def _resolve_channel_and_tag(version_raw: str, channel_raw: str) -> tuple[Releas
         if version:
             raise ReleaseError(f"edge channel takes no version (got '{version}')")
         return channel, "edge"
-    if version:
-        tag = version if version.startswith("v") else f"v{version}"
-    else:
+    if not version:
         with _https_stream(f"{RELEASES_BASE}/latest") as response:
             final_url = str(response.geturl())
         if "/releases/tag/" not in final_url:
             raise ReleaseError(f"cannot resolve latest stable release from {final_url}")
-        tag = final_url.rsplit("/releases/tag/", 1)[1].split("?", 1)[0].split("#", 1)[0]
+        version = final_url.rsplit("/releases/tag/", 1)[1].split("?", 1)[0].split("#", 1)[0]
+    tag = version if version.startswith("v") else f"v{version}"
     if tag == "edge" or not tag.startswith("v") or not VERSION_RE.match(tag.removeprefix("v")):
         raise ReleaseError(f"invalid stable release tag '{tag}'")
     return channel, tag
@@ -129,12 +131,12 @@ def _parse_checksums(text: str, channel: ReleaseChannel, tag: str, target: str) 
     return matches[0]
 
 
-def _write_output(path: Path | None, values: dict[str, str]) -> None:
+def _write_output(path: Path | None, values: dict[OutputKey, str]) -> None:
     if any("\n" in s or "\r" in s for pair in values.items() for s in pair):
         raise ReleaseError("invalid newline in github output field")
     if path is not None:
         with path.open("a", encoding="utf-8") as handle:
-            handle.writelines(f"{k}={v}\n" for k, v in values.items())
+            handle.writelines(f"{k.value}={v}\n" for k, v in values.items())
 
 
 def _version_matches(binary: Path, expected_version: str) -> bool:
@@ -174,22 +176,21 @@ def _extract_verified_binary(archive_path: Path, asset: str, work_dir: Path) -> 
 
 def prepare(root: Path, version: str, channel: str, github_output: Path | None) -> str:
     if (detected := detect_repo(root)).mode is RepoMode.LEGACY:
-        _write_output(github_output, {"mode": RepoMode.LEGACY.value})
+        _write_output(github_output, {OutputKey.MODE: RepoMode.LEGACY.value})
         return "detected legacy company repository; skipping instrukt download"
     resolved_channel, tag = _resolve_channel_and_tag(version, channel)
     if (host := (platform.system(), platform.machine())) not in TARGETS:
         raise ReleaseError(f"unsupported platform {host[0]}/{host[1]}")
     with _https_stream(f"{RELEASES_BASE}/download/{tag}/SHA256SUMS") as response:
         rel = _parse_checksums(bytes(response.read()).decode("utf-8"), resolved_channel, tag, TARGETS[host])
-    _write_output(github_output, {"mode": RepoMode.NATIVE.value, "cache-key": f"instrukt-{rel.target}-{rel.sha256}", "release-tag": rel.tag, "asset-name": rel.asset, "asset-sha256": rel.sha256, "expected-version": rel.expected_version})
+    _write_output(github_output, {OutputKey.MODE: RepoMode.NATIVE.value, OutputKey.CACHE_KEY: f"instrukt-{rel.target}-{rel.sha256}", OutputKey.RELEASE_TAG: rel.tag, OutputKey.ASSET_NAME: rel.asset, OutputKey.ASSET_SHA256: rel.sha256, OutputKey.EXPECTED_VERSION: rel.expected_version})
     return f"detected native '{detected.company_key}'; resolved instrukt {rel.expected_version} ({rel.target})"
 
 
 def install(tag: str, asset: str, sha256: str, expected_version: str, bin_dir: Path) -> str:
     if not HEX64.match(sha256) or not VERSION_RE.match(expected_version) or _expected_version(tag, asset) != expected_version:
         raise ReleaseError(f"invalid install metadata for {tag}/{asset} ({expected_version})")
-    dest = bin_dir / "instrukt"
-    if dest.is_dir():
+    if (dest := bin_dir / "instrukt").is_dir():
         raise ReleaseError(f"install destination is a directory: {dest}")
     if _version_matches(dest, expected_version):
         return f"using cached instrukt {expected_version} at {dest}"
@@ -201,8 +202,7 @@ def install(tag: str, asset: str, sha256: str, expected_version: str, bin_dir: P
                 handle.write(chunk)
         if digest.hexdigest() != sha256:
             raise ReleaseError(f"checksum mismatch for {asset}: expected {sha256}, got {digest.hexdigest()}")
-        unpacked = _extract_verified_binary(archive_path, asset, Path(tmp))
-        if not _version_matches(unpacked, expected_version):
+        if not _version_matches(unpacked := _extract_verified_binary(archive_path, asset, Path(tmp)), expected_version):
             raise ReleaseError(f"downloaded {asset} failed --version check for 'instrukt {expected_version}'")
         bin_dir.mkdir(parents=True, exist_ok=True)
         staged = bin_dir / f".instrukt.{os.getpid()}.tmp"

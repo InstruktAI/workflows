@@ -16,7 +16,17 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts" / "company-skill"
 NATIVE_FIXTURE = REPO / "test" / "fixtures" / "company-skill-native"
 LEGACY_FIXTURE = REPO / "test" / "fixtures" / "company-skill"
-SECRET_CANARIES = ("EXAMPLE_OPS_APP_TOKEN", "EXAMPLE_OPS_BOT_TOKEN", "EXAMPLE_ALEX_ERP_KEY", "EXAMPLE_ERP_WEBHOOK_SECRET")
+SECRET_ROTATIONS = (
+    ("EXAMPLE_OPS_APP_TOKEN", "ROTATED_OPS_APP_TOKEN"),
+    ("EXAMPLE_OPS_BOT_TOKEN", "ROTATED_OPS_BOT_TOKEN"),
+    ("EXAMPLE_ALEX_ERP_KEY", "ROTATED_ALEX_ERP_KEY"),
+    ("EXAMPLE_ERP_WEBHOOK_SECRET", "ROTATED_ERP_WEBHOOK_SECRET"),
+)
+
+sys.path.insert(0, str(SCRIPTS))
+from detect import RepoMode  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
+from release import OutputKey  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
+from render import CATALOG, ENTRYPOINT, MASTER  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 
 def _instrukt_bin() -> Path:
@@ -85,46 +95,55 @@ class NativeCompanySkillTest(unittest.TestCase):
         home, remote = self._init_repo(NATIVE_FIXTURE, with_remote=True)
         assert remote is not None
         ref_home, _ = self._init_repo(NATIVE_FIXTURE, "ref-render")
+        ref_company = ref_home / "company.yaml"
+        rotated_yaml = ref_company.read_text()
+        for old, new in SECRET_ROTATIONS:
+            rotated_yaml = rotated_yaml.replace(old, new)
+        ref_company.write_text(rotated_yaml)
         with tempfile.TemporaryDirectory(prefix="instrukt-ref-home-") as ref_ihome:
-            ref_res = subprocess.run([str(self.instrukt), "docs", "render"], cwd=ref_home, env={**os.environ, "INSTRUKT_HOME": ref_ihome}, capture_output=True, text=True, check=False)
-            self.assertEqual(ref_res.returncode, 0, ref_res.stderr)
-        expected_agents = (ref_home / "AGENTS.md").read_bytes()
-        expected_erpnext = json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"][0]
-        before_master = (home / "AGENTS.master.md").read_bytes()
+            env = {**os.environ, "INSTRUKT_HOME": ref_ihome}
+            for cmd in (("docs", "render"), ("docs", "skills")):
+                ref_res = subprocess.run([str(self.instrukt), *cmd], cwd=ref_home, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(ref_res.returncode, 0, ref_res.stderr)
+        expected_erpnext = json.loads((home / CATALOG).read_text())["plugins"][0]
+        before_master = (home / MASTER).read_bytes()
         before_plugin = (home / "plugins/example/.claude-plugin/plugin.json").read_bytes()
+        before_ver = tuple(int(n) for n in json.loads(before_plugin)["version"].split("."))
         base_sha = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
 
-        run1 = _cli("publish.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
+        run1 = _cli("publish.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
         self.assertEqual(run1.returncode, 0, run1.stderr)
         head1 = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
-        self.assertEqual(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip(), "1")
+        self.assertEqual(int(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip()), 1)
         changed = _git(remote, "diff", "--name-only", f"{base_sha}..{head1}").stdout.splitlines()
         self.assertTrue(changed)
-        self.assertTrue(all(p in {"AGENTS.md", ".claude-plugin/marketplace.json"} or p.startswith("skills/example/") for p in changed), changed)
+        self.assertTrue(all(p in {ENTRYPOINT, CATALOG} or p.startswith("skills/example/") for p in changed), changed)
 
-        self.assertEqual((home / "AGENTS.md").read_bytes(), expected_agents)
-        self.assertTrue((home / "skills/example/SKILL.md").is_file())
-        self.assertTrue(any((home / "skills/example/references").rglob("*.md")))
-        self.assertEqual((home / "AGENTS.master.md").read_bytes(), before_master)
+        # Exact byte parity against a reference render with rotated secret refs proves both
+        # native command parity and non-interference (zero secrets enter rendered outputs).
+        self.assertEqual((home / ENTRYPOINT).read_bytes(), (ref_home / ENTRYPOINT).read_bytes())
+        self.assertEqual((home / "skills/example/SKILL.md").read_bytes(), (ref_home / "skills/example/SKILL.md").read_bytes())
+        self.assertEqual(
+            (home / "skills/example/references/project/company-example/concept/systems.md").read_bytes(),
+            (ref_home / "skills/example/references/project/company-example/concept/systems.md").read_bytes(),
+        )
+        self.assertEqual((home / MASTER).read_bytes(), before_master)
         self.assertEqual((home / "plugins/example/.claude-plugin/plugin.json").read_bytes(), before_plugin)
 
-        plugins = {p["name"]: p for p in json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"]}
+        plugins = {p["name"]: p for p in json.loads((home / CATALOG).read_text())["plugins"]}
+        ref_plugins = {p["name"]: p for p in json.loads((ref_home / CATALOG).read_text())["plugins"]}
         self.assertEqual(plugins["erpnext"], expected_erpnext)
-        self.assertEqual(plugins["example"]["source"], "./")
-        self.assertEqual(plugins["example"]["skills"], ["./skills/example"])
-        self.assertEqual(plugins["example"]["version"], "0.1.4")
-
-        rendered_texts = [(home / "AGENTS.md").read_text()] + [p.read_text() for p in sorted((home / "skills/example").rglob("*")) if p.is_file()]
-        for canary in SECRET_CANARIES:
-            for text in rendered_texts:
-                self.assertNotIn(canary, text)
+        self.assertEqual(plugins["example"], ref_plugins["example"])
+        after_ver = tuple(int(n) for n in plugins["example"]["version"].split("."))
+        self.assertEqual(after_ver, (before_ver[0], before_ver[1], before_ver[2] + 1))
 
         snap_after_run1 = _snapshot(home)
-        run2 = _cli("publish.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
+        run2 = _cli("publish.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main")
         self.assertEqual(run2.returncode, 0, run2.stderr)
         self.assertEqual(_snapshot(home), snap_after_run1)
         self.assertEqual(_git(remote, "rev-parse", "refs/heads/main").stdout.strip(), head1)
-        self.assertEqual({p["name"]: p for p in json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"]}["example"]["version"], "0.1.4")
+        run2_ver = tuple(int(n) for n in {p["name"]: p for p in json.loads((home / CATALOG).read_text())["plugins"]}["example"]["version"].split("."))
+        self.assertEqual(run2_ver, after_ver)
 
     def test_native_check_read_only_on_unrendered_and_lagging_branch(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE)
@@ -186,7 +205,8 @@ class NativeCompanySkillTest(unittest.TestCase):
         gh_out = self.tmp / "github_output.txt"
         res_leg = _cli("release.py", "prepare", "--root", str(LEGACY_FIXTURE), "--github-output", str(gh_out))
         self.assertEqual(res_leg.returncode, 0, res_leg.stderr)
-        self.assertEqual(gh_out.read_text(), "mode=legacy\n")
+        parsed_out = dict(line.split("=", 1) for line in gh_out.read_text().splitlines())
+        self.assertEqual(parsed_out, {OutputKey.MODE: RepoMode.LEGACY})
 
         self._assert_fails(_cli("release.py", "prepare", "--root", str(NATIVE_FIXTURE), "--channel", "edge", "--version", "v0.1.0"))
         self._assert_fails(_cli(
@@ -216,7 +236,7 @@ class NativeCompanySkillTest(unittest.TestCase):
         pub1 = _cli("publish.py", "--root", str(home), "--name", "Example", "--slug", "example", "--ref", "refs/heads/main")
         self.assertEqual(pub1.returncode, 0, pub1.stderr)
         head1 = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
-        self.assertEqual(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip(), "1")
+        self.assertEqual(int(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip()), 1)
         self.assertEqual(json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"][0], expected_other)
 
         pub2 = _cli("publish.py", "--root", str(home), "--name", "Example", "--slug", "example", "--ref", "refs/heads/main")
