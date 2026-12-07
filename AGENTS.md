@@ -2,3 +2,4 @@
 # Project
 
 - project/workflows/policy/reliability-checklist: Diff-triggered live verification checks for workflows born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/workflows/policy/reliability-checklist`
+- project/workflows/spec/verification-substrate: Live verification substrate for InstruktAI/workflows reusable GitHub Actions workflows, declaring archetypes, real observable surfaces, execution hosts, isolated private sandbox consumer, exact seed/invoke/teardown entrypoints, credential references, and blind spots. — `instrukt docs get project/workflows/spec/verification-substrate`

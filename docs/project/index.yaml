@@ -2,3 +2,4 @@
 expanded: []
 listed:
   - project/workflows/policy/reliability-checklist
+  - project/workflows/spec/verification-substrate

@@ -208,10 +208,16 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.claude_code_oauth_token }}
           github_token: ${{ github.token }}
-          # checkHumanActor rejects any non-User actor not listed here; the
-          # list is matched with "[bot]" stripped (src/github/validation/
-          # actor.ts at this commit). Only Renovate.
-          allowed_bots: renovate
+          # collect's if: admits by fixture inputs, the pull request's author
+          # or review-all-authors, never by who sent the event. '*' stops the
+          # action rejecting bot and app senders:
+          # it opens checkHumanActor and the catch branch of
+          # checkWritePermissions for non-user actors (src/github/validation/
+          # actor.ts and permissions.ts at this commit). A User sender still
+          # needs write access to the repository. The model's input does not
+          # depend on who sent the event: the prompt is fixed and the bundle
+          # is built from the compared trees.
+          allowed_bots: '*'
           display_report: false
           settings: '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"deny":["Bash","Edit","Write","WebFetch","WebSearch","Read(./.git/**)","Read(./.git)"]}}'
           prompt: |

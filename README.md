@@ -533,7 +533,7 @@ disable the ruleset.
 
 ## Not here on purpose
 
-itsUP deploys stay in `Morriz/itsUP` (`reconcile.yml`) — the deployment
+itsUP deploys stay in `InstruktAI/itsUP` (`reconcile.yml`) — the deployment
 target owns its plumbing. Call it directly with `secrets: inherit`.
 
 ## Notes
