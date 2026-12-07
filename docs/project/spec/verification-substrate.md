@@ -1,7 +1,5 @@
 ---
 description: Live verification substrate for InstruktAI/workflows reusable GitHub Actions workflows, declaring archetypes, real observable surfaces, execution hosts, isolated private sandbox consumer, exact seed/invoke/teardown entrypoints, credential references, and blind spots.
-delivered_by:
-  - hosted-workflow-verification-bootstrap
 ---
 
 # Verification Substrate — Spec
