@@ -9,7 +9,8 @@
 #     --scenario <scenario> \
 #     --run-id <run-id> \
 #     [--runner-label ubuntu-latest] \  # sets jobs.evidence.runs-on only; does not override called workflow job runs-on
-#     [--input key=value ...]
+#     [--input key=value ...] \
+#     [--seed-dir <dir>]
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -17,9 +18,42 @@ REPO_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
 # shellcheck source=verification/lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
-usage() { sed -n '4,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; }
 
-sandbox_repo="" candidate_sha="" workflow="" scenario="" run_id=""
+validate_seed_dir() {
+  local raw="$1"
+  local cleaned="$raw"
+  while [[ "$cleaned" == */ && "$cleaned" != "/" ]]; do
+    cleaned="${cleaned%/}"
+  done
+  [[ "$cleaned" != "/" ]] || die "refusing filesystem root as --seed-dir: ${raw}"
+  [[ ! -L "$cleaned" ]] || die "--seed-dir must not be a symbolic link: ${raw}"
+  [[ -d "$cleaned" ]] || die "--seed-dir must be an existing directory: ${raw}"
+
+  local abs_dir
+  abs_dir=$(cd -- "$cleaned" && pwd -P) || die "failed to resolve --seed-dir: ${raw}"
+  [[ "$abs_dir" != "/" ]] || die "refusing filesystem root as --seed-dir: ${raw}"
+
+  local first_symlink
+  first_symlink=$(find "$abs_dir" -type l -print -quit) \
+    || die "failed to scan --seed-dir for symbolic links: ${raw}"
+  [[ -z "$first_symlink" ]] || die "--seed-dir must not contain symbolic links: ${first_symlink}"
+
+  [[ ! -e "${abs_dir}/.git" ]] \
+    || die "--seed-dir collides with reserved path .git: ${raw}"
+  [[ ! -e "${abs_dir}/.github" || -d "${abs_dir}/.github" ]] \
+    || die "--seed-dir collides with reserved directory .github: ${raw}"
+  [[ ! -e "${abs_dir}/.github/workflows" || -d "${abs_dir}/.github/workflows" ]] \
+    || die "--seed-dir collides with reserved directory .github/workflows: ${raw}"
+  [[ ! -e "${abs_dir}/.github/workflows/verify-hosted.yml" ]] \
+    || die "--seed-dir collides with reserved path .github/workflows/verify-hosted.yml: ${raw}"
+  [[ ! -e "${abs_dir}/.github/verify-hosted" ]] \
+    || die "--seed-dir collides with reserved path .github/verify-hosted: ${raw}"
+
+  seed_dir="$abs_dir"
+}
+
+sandbox_repo="" candidate_sha="" workflow="" scenario="" run_id="" seed_dir=""
 runner_label="ubuntu-latest"
 input_pairs=()
 
@@ -32,6 +66,7 @@ while [[ $# -gt 0 ]]; do
     --run-id)        [[ $# -ge 2 ]] || die "missing value for $1"; run_id="$2"; shift 2 ;;
     --runner-label)  [[ $# -ge 2 ]] || die "missing value for $1"; runner_label="$2"; shift 2 ;;
     --input)         [[ $# -ge 2 ]] || die "missing value for $1"; input_pairs+=("$2"); shift 2 ;;
+    --seed-dir)      [[ $# -ge 2 && -n "$2" ]] || die "missing value for $1"; seed_dir="$2"; shift 2 ;;
     -h|--help)       usage; exit 0 ;;
     *)               die "unknown argument: $1" ;;
   esac
@@ -40,6 +75,10 @@ done
 require_tools gh git jq yq python3
 [[ -n "$sandbox_repo" && -n "$candidate_sha" && -n "$workflow" && -n "$scenario" && -n "$run_id" ]] \
   || die "required flags: --sandbox-repo --candidate-sha --workflow --scenario --run-id"
+
+if [[ -n "$seed_dir" ]]; then
+  validate_seed_dir "$seed_dir"
+fi
 
 validate_sandbox_repo "$sandbox_repo"
 validate_sha "$candidate_sha"
@@ -281,12 +320,22 @@ fi
 
 [[ "$target_branch" == "$default_branch" ]] || git_sandbox checkout --quiet -b "$target_branch"
 
+if [[ -n "$seed_dir" ]]; then
+  git_sandbox rm -rf --quiet --ignore-unmatch -- .
+  cp -R "${seed_dir}/." "${clone_dir}/"
+fi
+
 mkdir -p "${clone_dir}/.github/workflows" "${clone_dir}/.github/verify-hosted"
 cp "$generated_wf" "${clone_dir}/.github/workflows/verify-hosted.yml"
 cp "${SCRIPT_DIR}/write-evidence.sh" "${clone_dir}/.github/verify-hosted/write-evidence.sh"
 chmod 0755 "${clone_dir}/.github/verify-hosted/write-evidence.sh"
 
-git_sandbox add .github/workflows/verify-hosted.yml .github/verify-hosted/write-evidence.sh
+if [[ -n "$seed_dir" ]]; then
+  git_sandbox add -A
+  git_sandbox add -f .github/workflows/verify-hosted.yml .github/verify-hosted/write-evidence.sh
+else
+  git_sandbox add .github/workflows/verify-hosted.yml .github/verify-hosted/write-evidence.sh
+fi
 git_sandbox commit --quiet -m "verify(${run_id}): seed ${workflow}@${candidate_sha} (${scenario})"
 seeded_sha=$(git_sandbox rev-parse HEAD)
 git_sandbox push --quiet origin "HEAD:refs/heads/${target_branch}"
