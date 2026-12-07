@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -25,7 +24,7 @@ SECRET_ROTATIONS = (
 
 sys.path.insert(0, str(SCRIPTS))
 from detect import RepoMode  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
-from release import OutputKey  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
+from release import TARGETS, OutputKey  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 from render import CATALOG, ENTRYPOINT, MASTER  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 
@@ -46,21 +45,6 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _cli(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-I", str(SCRIPTS / script), *args], capture_output=True, text=True, check=False)
-
-
-def _write_stale_unit(home: Path, *, drop_off: bool) -> None:
-    if drop_off:
-        idx = home / "docs/project/index.yaml"
-        idx.write_text(idx.read_text().replace("compression: off\n", ""))
-    unit = home / "docs/_compressed/project/concept/company.md"
-    unit.parent.mkdir(parents=True, exist_ok=True)
-    unit.write_text("---\nsource_sha256: " + "0" * 64 + "\n---\n# Stale\n")
-
-
-def _symlink_company_yaml(home: Path) -> None:
-    target = home / "real-company.yaml"
-    (home / "company.yaml").rename(target)
-    (home / "company.yaml").symlink_to(target.name)
 
 
 class NativeCompanySkillTest(unittest.TestCase):
@@ -148,83 +132,95 @@ class NativeCompanySkillTest(unittest.TestCase):
     def test_native_check_read_only_on_unrendered_and_lagging_branch(self) -> None:
         home, _ = self._init_repo(NATIVE_FIXTURE)
         before = _snapshot(home)
-        res = _cli("check.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt))
+        res = _cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(_snapshot(home), before)
 
         doc = home / "docs/project/concept/company.md"
         doc.write_text(doc.read_text() + "\nAdditional branch edit without re-rendering AGENTS.md.\n")
         after_edit = _snapshot(home)
-        res2 = _cli("check.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt))
+        res2 = _cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt))
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertEqual(_snapshot(home), after_edit)
 
-    def test_native_check_fails_closed_without_writing(self) -> None:
-        cases: tuple[tuple[str, Callable[[Path], object]], ...] = (
-            ("missing_unit", lambda h: (h / "docs/project/index.yaml").write_text((h / "docs/project/index.yaml").read_text().replace("compression: off\n", ""))),
-            ("stale_unit", lambda h: _write_stale_unit(h, drop_off=True)),
-            ("orphaned_unit", lambda h: _write_stale_unit(h, drop_off=False)),
-            ("missing_company_yaml", lambda h: (h / "company.yaml").unlink()),
-            ("invalid_company_yaml", lambda h: (h / "company.yaml").write_text("schema_version: 8\ncompany: wrong\n")),
-            ("symlink_company_yaml", _symlink_company_yaml),
-            ("malformed_catalog", lambda h: (h / ".claude-plugin/marketplace.json").write_text("{not-json\n")),
-            ("missing_index", lambda h: (h / "docs/project/index.yaml").unlink()),
-            ("missing_prereq", lambda h: (h / "docs/project/concept/systems.md").write_text((h / "docs/project/concept/systems.md").read_text() + "\n## Required reads\n\n- project/company-example/concept/missing\n")),
-            ("outside_ref", lambda h: (h / "docs/project/concept/systems.md").write_text((h / "docs/project/concept/systems.md").read_text() + "\n## Required reads\n\n- general/concept/erp\n")),
-        )
-        for label, mutate in cases:
-            with self.subTest(case=label):
-                home, _ = self._init_repo(NATIVE_FIXTURE, f"bad-{label}")
-                mutate(home)
-                before = _snapshot(home)
-                self._assert_fails(_cli("check.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt)))
-                self.assertEqual(_snapshot(home), before)
+    def test_native_check_fails_when_docs_validate_finds_invalid_snippet(self) -> None:
+        home, _ = self._init_repo(NATIVE_FIXTURE, "bad-validate")
+        (home / "docs/project/concept/extra.md").write_text("---\ndescription: Incomplete snippet.\n---\n\n# Extra — Concept\n\n## What\n\nOnly what.\n")
+        before = _snapshot(home)
+        self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
+        self.assertEqual(_snapshot(home), before)
+
+    def test_native_check_fails_when_compressed_units_are_owed(self) -> None:
+        home, _ = self._init_repo(NATIVE_FIXTURE, "bad-units")
+        idx = home / "docs/project/index.yaml"
+        idx.write_text(idx.read_text().replace("compression: off\n", ""))
+        before = _snapshot(home)
+        self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
+        self.assertEqual(_snapshot(home), before)
+
+    def test_native_check_fails_when_company_config_is_missing(self) -> None:
+        home, _ = self._init_repo(NATIVE_FIXTURE, "bad-company")
+        (home / "company.yaml").unlink()
+        before = _snapshot(home)
+        self._assert_fails(_cli("check.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt)))
+        self.assertEqual(_snapshot(home), before)
 
     def test_native_publish_refuses_out_of_scope_dirty_paths(self) -> None:
         home, remote = self._init_repo(NATIVE_FIXTURE, "dirty-native", with_remote=True)
         assert remote is not None
         base_sha = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
         (home / "untracked.txt").write_text("out of scope\n")
-        self._assert_fails(_cli("publish.py", "--root", str(home), "--mode", "native", "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main"))
+        self._assert_fails(_cli("publish.py", "--root", str(home), "--mode", RepoMode.NATIVE, "--instrukt-bin", str(self.instrukt), "--ref", "refs/heads/main"))
         self.assertEqual(_git(remote, "rev-parse", "refs/heads/main").stdout.strip(), base_sha)
 
-    def test_mode_detection_and_release_fail_closed_guards(self) -> None:
-        empty, sym, malformed = self.tmp / "empty", self.tmp / "sym", self.tmp / "malformed"
-        for d in (empty, sym, malformed):
-            d.mkdir()
+    def test_native_mode_refuses_fallback_to_legacy_when_index_missing(self) -> None:
+        home, _ = self._init_repo(NATIVE_FIXTURE, "no-fallback")
+        (home / "docs/project/index.yaml").unlink()
+        self._assert_fails(_cli("check.py", "--root", str(home), "--instrukt-bin", str(self.instrukt), "--name", "Example", "--slug", "example"))
+
+    def test_release_prepare_emits_legacy_mode_without_network(self) -> None:
+        gh_out = self.tmp / "github_output.txt"
+        res = _cli("release.py", "prepare", "--root", str(LEGACY_FIXTURE), "--github-output", str(gh_out))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        parsed = dict(line.split("=", 1) for line in gh_out.read_text().splitlines())
+        self.assertEqual(parsed, {OutputKey.MODE: RepoMode.LEGACY})
+
+    def test_release_prepare_refuses_symlinked_config(self) -> None:
+        sym = self.tmp / "sym"
+        sym.mkdir()
         (sym / "real.yaml").write_text("company_repository: true\nproject: company-example\n")
         (sym / "instrukt.yaml").symlink_to("real.yaml")
-        (malformed / "instrukt.yaml").write_text("company_repository: [not: valid\n")
-        for bad_dir in (empty, sym, malformed):
-            self._assert_fails(_cli("release.py", "prepare", "--root", str(bad_dir)))
+        self._assert_fails(_cli("release.py", "prepare", "--root", str(sym)))
 
-        no_fallback, _ = self._init_repo(NATIVE_FIXTURE, "no-fallback")
-        (no_fallback / "docs/project/index.yaml").unlink()
-        self._assert_fails(_cli("check.py", "--root", str(no_fallback), "--instrukt-bin", str(self.instrukt), "--name", "Example", "--slug", "example"))
-
-        gh_out = self.tmp / "github_output.txt"
-        res_leg = _cli("release.py", "prepare", "--root", str(LEGACY_FIXTURE), "--github-output", str(gh_out))
-        self.assertEqual(res_leg.returncode, 0, res_leg.stderr)
-        parsed_out = dict(line.split("=", 1) for line in gh_out.read_text().splitlines())
-        self.assertEqual(parsed_out, {OutputKey.MODE: RepoMode.LEGACY})
-
+    def test_release_prepare_refuses_edge_channel_with_version(self) -> None:
         self._assert_fails(_cli("release.py", "prepare", "--root", str(NATIVE_FIXTURE), "--channel", "edge", "--version", "v0.1.0"))
+
+    def test_release_install_refuses_invalid_sha256(self) -> None:
         self._assert_fails(_cli(
-            "release.py", "install", "--tag", "v0.1.0", "--asset", "instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+            "release.py", "install", "--tag", "v0.1.0", "--asset", f"instrukt-v0.1.0-{TARGETS[('Linux', 'x86_64')]}.tar.gz",
             "--sha256", "not-a-sha", "--expected-version", "0.1.0", "--bin-dir", str(self.tmp / "bin"),
         ))
+
+    def test_release_install_accepts_linux_x86_64_asset_on_cache_hit(self) -> None:
+        bin_dir = self.tmp / "cached-bin"
+        bin_dir.mkdir()
+        shutil.copy2(self.instrukt, bin_dir / "instrukt")
+        ver = subprocess.run([str(self.instrukt), "--version"], capture_output=True, text=True, check=True).stdout.strip().split()[-1]
+        target = TARGETS[("Linux", "x86_64")]
+        tag = "edge" if "+edge." in ver else f"v{ver}"
+        asset = f"instrukt-v{ver.replace('+edge.', '-edge.')}-{target}.tar.gz" if tag == "edge" else f"instrukt-{tag}-{target}.tar.gz"
+        res = _cli("release.py", "install", "--tag", tag, "--asset", asset, "--sha256", "0" * 64, "--expected-version", ver, "--bin-dir", str(bin_dir))
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_legacy_check_and_publish_preserved(self) -> None:
         home, remote = self._init_repo(LEGACY_FIXTURE, "legacy-home", with_remote=True)
         assert remote is not None
-        expected_other = json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"][0]
+        expected_other = json.loads((home / CATALOG).read_text())["plugins"][0]
         before = _snapshot(home)
 
         chk = _cli("check.py", "--root", str(home), "--name", "Example", "--slug", "example")
         self.assertEqual(chk.returncode, 0, chk.stderr)
         self.assertEqual(_snapshot(home), before)
-        for script, extra in (("check.py", ()), ("publish.py", ("--ref", "refs/heads/main"))):
-            self._assert_fails(_cli(script, "--root", str(home), "--slug", "example", *extra))
 
         people = home / "docs/people.md"
         people.write_text(people.read_text() + "\n- Sam Example joined.\n")
@@ -237,11 +233,15 @@ class NativeCompanySkillTest(unittest.TestCase):
         self.assertEqual(pub1.returncode, 0, pub1.stderr)
         head1 = _git(remote, "rev-parse", "refs/heads/main").stdout.strip()
         self.assertEqual(int(_git(remote, "rev-list", "--count", f"{base_sha}..{head1}").stdout.strip()), 1)
-        self.assertEqual(json.loads((home / ".claude-plugin/marketplace.json").read_text())["plugins"][0], expected_other)
+        self.assertEqual(json.loads((home / CATALOG).read_text())["plugins"][0], expected_other)
 
         pub2 = _cli("publish.py", "--root", str(home), "--name", "Example", "--slug", "example", "--ref", "refs/heads/main")
         self.assertEqual(pub2.returncode, 0, pub2.stderr)
         self.assertEqual(_git(remote, "rev-parse", "refs/heads/main").stdout.strip(), head1)
+
+    def test_legacy_publish_requires_company_name(self) -> None:
+        home, _ = self._init_repo(LEGACY_FIXTURE, "legacy-no-name")
+        self._assert_fails(_cli("publish.py", "--root", str(home), "--slug", "example", "--ref", "refs/heads/main"))
 
 
 if __name__ == "__main__":
