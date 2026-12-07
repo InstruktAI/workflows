@@ -8,7 +8,7 @@
 #     --workflow <workflow-file> \
 #     --scenario <scenario> \
 #     --run-id <run-id> \
-#     [--runner-label ubuntu-latest] \
+#     [--runner-label ubuntu-latest] \  # sets jobs.evidence.runs-on only; does not override called workflow job runs-on
 #     [--input key=value ...]
 set -euo pipefail
 
