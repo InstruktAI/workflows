@@ -111,10 +111,11 @@ while [[ "$waited" -le 90 ]]; do
   actions_run_id=$(gh api "$runs_endpoint" | jq -r \
     --arg title "$expected_title" --arg sha "$expected_sandbox_sha" --argjson pre "$pre_ids_json" '
     [.workflow_runs[]
+      | .id as $id
       | select(.path == ".github/workflows/verify-hosted.yml"
                and .display_title == $title
                and .head_sha == $sha
-               and (($pre | index(.id)) == null))
+               and (($pre | index($id)) == null))
     ] | .[0].id // ""')
   [[ -n "$actions_run_id" ]] && break
   sleep 3
@@ -152,9 +153,9 @@ jq -e \
   || die "run ${actions_run_id} failed identity or .referenced_workflows check for ${expected_ref_path}"
 
 jobs_json=$(gh api --paginate "repos/${sandbox_repo}/actions/runs/${actions_run_id}/jobs?per_page=100" \
-  | jq -s 'map(.jobs // []) | add | map({id, name, status, conclusion, started_at, completed_at, steps: [(.steps // [])[] | {name, status, conclusion}]})')
+  | jq -s '(map(.jobs // []) | add) // [] | map({id, name, status, conclusion, started_at, completed_at, steps: [(.steps // [])[] | {name, status, conclusion}]})')
 artifacts_json=$(gh api --paginate "repos/${sandbox_repo}/actions/runs/${actions_run_id}/artifacts?per_page=100" \
-  | jq -s 'map(.artifacts // []) | add | map(.name)')
+  | jq -s '(map(.artifacts // []) | add) // [] | map(.name)')
 
 if [[ -z "$evidence_dir" ]]; then
   evidence_dir=$(mktemp -d)

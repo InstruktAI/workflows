@@ -67,7 +67,7 @@ fi
 
 # Delete disposable GitHub Releases created after baseline snapshot.
 extra_releases=$(gh api --paginate "repos/${sandbox_repo}/releases" --jq '.[].id' | jq -s \
-  --argjson base "$baseline_releases_json" '.[] | select(($base | index(.)) == null)')
+  --argjson base "$baseline_releases_json" '.[] | . as $id | select(($base | index($id)) == null)')
 while IFS= read -r rel_id; do
   [[ -n "$rel_id" ]] || continue
   gh api -X DELETE "repos/${sandbox_repo}/releases/${rel_id}" >/dev/null
@@ -77,7 +77,7 @@ done <<<"$extra_releases"
 extra_tags=$(gh api --paginate "repos/${sandbox_repo}/git/matching-refs/tags/" \
   --jq '.[].ref | sub("^refs/tags/"; "")' | jq -R . | jq -s -r \
   --argjson base "$baseline_tags_json" --arg lock "verify-baseline/${run_id}" \
-  '.[] | select(. != $lock and (($base | index(.)) == null))')
+  '.[] | . as $t | select($t != $lock and (($base | index($t)) == null))')
 while IFS= read -r tag_name; do
   [[ -n "$tag_name" ]] || continue
   tag_uri=$(jq -rn --arg t "$tag_name" '$t | split("/") | map(@uri) | join("/")')
