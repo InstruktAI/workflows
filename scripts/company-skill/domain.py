@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -83,6 +84,16 @@ def require_restore_point(root: Path) -> str:
     return "found the verification restore point"
 
 
+def writer_email(login: str) -> str:
+    """The address that attributes a commit to the GitHub App account `login`."""
+    # gh ships with the runner and reads GH_TOKEN; nothing else here talks to the API.
+    result = subprocess.run(["gh", "api", f"/users/{login}", "--jq", ".id"], capture_output=True, text=True)
+    account = result.stdout.strip()
+    if result.returncode != 0 or not account.isdecimal():
+        raise PublishError(f"cannot resolve the account id of '{login}': {result.stderr.strip() or 'no id returned'}")
+    return f"{account}+{login}@users.noreply.github.com"
+
+
 def check(root: Path, instrukt_bin: Path) -> str:
     names = detect_domains(root)
     _instrukt(instrukt_bin, root, "docs", "skills", "--validate")
@@ -155,7 +166,7 @@ def package(root: Path, ref: str, skill: str, instrukt_bin: Path, output_dir: Pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    adm, res, chk, pub, pkg = (sub.add_parser(name) for name in ("admit", "require-restore-point", "check", "publish", "package"))
+    adm, res, wri, chk, pub, pkg = (sub.add_parser(name) for name in ("admit", "require-restore-point", "writer", "check", "publish", "package"))
     adm.add_argument("--operation", type=Operation, choices=list(Operation), required=True)
     for flag in ("--event", "--ref", "--default-branch"):
         adm.add_argument(flag, required=True)
@@ -163,8 +174,10 @@ def main() -> int:
         command.add_argument("--root", type=Path, required=True)
     for command in (chk, pub, pkg):
         command.add_argument("--instrukt-bin", type=Path, required=True)
+    wri.add_argument("--login", required=True)
     for command in (pub, pkg):
         command.add_argument("--ref", required=True)
+    for command in (wri, pub, pkg):
         command.add_argument("--github-output", type=Path, default=None)
     pub.add_argument("--committer-name", default=BOT_NAME)
     pub.add_argument("--committer-email", default=BOT_EMAIL)
@@ -177,6 +190,11 @@ def main() -> int:
             return 0
         if args.command == "require-restore-point":
             print(require_restore_point(args.root.resolve()))
+            return 0
+        if args.command == "writer":
+            email = writer_email(args.login)
+            _write_output(args.github_output, {"name": args.login, "email": email})
+            print(f"commits as {args.login} <{email}>")
             return 0
         root, instrukt_bin = args.root.resolve(), args.instrukt_bin.resolve()
         if args.command == "check":

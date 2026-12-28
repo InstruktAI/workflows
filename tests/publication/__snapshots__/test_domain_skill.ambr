@@ -5,11 +5,32 @@
   
   '''
 # ---
+# name: test_an_unresolved_app_account_stops_the_run
+  tuple(
+    1,
+    '''
+      error: cannot resolve the account id of 'example-publisher[bot]': no id returned
+  
+    ''',
+    '',
+  )
+# ---
 # name: test_publication_refuses_a_change_outside_the_generated_paths
   '''
   error: refusing out-of-scope changes: skills/house-rules/SKILL.md
   
   '''
+# ---
+# name: test_the_app_commits_under_its_own_account
+  tuple(
+    0,
+    '',
+    '''
+      name=example-publisher[bot]
+      email=1234567+example-publisher[bot]@users.noreply.github.com
+  
+    ''',
+  )
 # ---
 # name: test_the_sandbox_proof_runs_only_where_a_restore_point_exists
   tuple(

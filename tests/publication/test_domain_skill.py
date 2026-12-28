@@ -242,6 +242,26 @@ def test_a_company_repository_is_refused(workshop: Workshop, snapshot: Any) -> N
     assert refused.stderr == snapshot
 
 
+def _writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account_id: str) -> tuple[int, str, str]:
+    """Resolve the App's commit identity against a GitHub API that answers `account_id`."""
+    gh, output = tmp_path / "bin" / "gh", tmp_path / "writer-output"
+    gh.parent.mkdir()
+    gh.write_text(f"#!/bin/sh\necho '{account_id}'\n", encoding="utf-8")
+    gh.chmod(0o755)
+    output.touch()
+    monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
+    result = _run(tmp_path, sys.executable, "-I", str(DOMAIN_CLI), "writer", "--login", "example-publisher[bot]", "--github-output", str(output))
+    return result.returncode, result.stderr, output.read_text(encoding="utf-8")
+
+
+def test_the_app_commits_under_its_own_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
+    assert _writer(tmp_path, monkeypatch, "1234567") == snapshot
+
+
+def test_an_unresolved_app_account_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
+    assert _writer(tmp_path, monkeypatch, "null") == snapshot
+
+
 def _require_restore_point(workshop: Workshop) -> subprocess.CompletedProcess[str]:
     return _run(workshop.checkout, sys.executable, "-I", str(DOMAIN_CLI), "require-restore-point", "--root", str(workshop.checkout))
 
