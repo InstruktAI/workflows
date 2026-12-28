@@ -7,12 +7,14 @@ binary against a synthetic repository and a local bare remote.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from threading import Thread
 from typing import Any
 import zipfile
 
@@ -242,24 +244,43 @@ def test_a_company_repository_is_refused(workshop: Workshop, snapshot: Any) -> N
     assert refused.stderr == snapshot
 
 
-def _writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account_id: str) -> tuple[int, str, str]:
-    """Resolve the App's commit identity against a GitHub API that answers `account_id`."""
-    gh, output = tmp_path / "bin" / "gh", tmp_path / "writer-output"
-    gh.parent.mkdir()
-    gh.write_text(f"#!/bin/sh\necho '{account_id}'\n", encoding="utf-8")
-    gh.chmod(0o755)
+def _writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: str) -> tuple[int, str, str]:
+    """Resolve the App's commit identity against a GitHub API that knows one account and one token."""
+
+    class Api(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            known = self.path == "/users/example-publisher%5Bbot%5D" and self.headers["Authorization"] == "Bearer example-token"
+            self.send_response(status if known else 500)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    output = tmp_path / "writer-output"
     output.touch()
-    monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
-    result = _run(tmp_path, sys.executable, "-I", str(DOMAIN_CLI), "writer", "--login", "example-publisher[bot]", "--github-output", str(output))
+    monkeypatch.setenv("GH_TOKEN", "example-token")
+    with HTTPServer(("127.0.0.1", 0), Api) as api:
+        serving = Thread(target=api.serve_forever)
+        serving.start()
+        try:
+            result = _run(tmp_path, sys.executable, "-I", str(DOMAIN_CLI), "writer", "--api-url", f"http://127.0.0.1:{api.server_port}", "--login", "example-publisher[bot]", "--github-output", str(output))
+        finally:
+            api.shutdown()
+            serving.join()
     return result.returncode, result.stderr, output.read_text(encoding="utf-8")
 
 
 def test_the_app_commits_under_its_own_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
-    assert _writer(tmp_path, monkeypatch, "1234567") == snapshot
+    assert _writer(tmp_path, monkeypatch, 200, '{"id": 1234567}') == snapshot
 
 
-def test_an_unresolved_app_account_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
-    assert _writer(tmp_path, monkeypatch, "null") == snapshot
+def test_an_unknown_app_account_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
+    assert _writer(tmp_path, monkeypatch, 404, "{}") == snapshot
+
+
+def test_an_answer_without_an_account_id_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: Any) -> None:
+    assert _writer(tmp_path, monkeypatch, 200, "{}") == snapshot
 
 
 def _require_restore_point(workshop: Workshop) -> subprocess.CompletedProcess[str]:

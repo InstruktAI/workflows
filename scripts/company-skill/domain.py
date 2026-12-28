@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import os
 import sys
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from urllib import parse as url_parse, request as url_request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from detect import DetectionError, detect_domains, run_instrukt_commands  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
@@ -84,14 +85,19 @@ def require_restore_point(root: Path) -> str:
     return "found the verification restore point"
 
 
-def writer_email(login: str) -> str:
+def writer_email(api_url: str, login: str) -> str:
     """The address that attributes a commit to the GitHub App account `login`."""
-    # gh ships with the runner and reads GH_TOKEN; nothing else here talks to the API.
-    result = subprocess.run(["gh", "api", f"/users/{login}", "--jq", ".id"], capture_output=True, text=True)
-    account = result.stdout.strip()
-    if result.returncode != 0 or not account.isdecimal():
-        raise PublishError(f"cannot resolve the account id of '{login}': {result.stderr.strip() or 'no id returned'}")
-    return f"{account}+{login}@users.noreply.github.com"
+    request = url_request.Request(f"{api_url}/users/{url_parse.quote(login)}", headers={"Accept": "application/vnd.github+json", "User-Agent": "InstruktAI-workflows-company-skill"})
+    # Unredirected: a redirect to another host must not receive the token.
+    request.add_unredirected_header("Authorization", f"Bearer {os.environ.get('GH_TOKEN', '')}")
+    try:
+        with url_request.urlopen(request, timeout=30) as response:
+            account = json.load(response)
+    except OSError as error:
+        raise PublishError(f"cannot resolve the account id of '{login}': {error}") from error
+    if not isinstance(account, dict) or not isinstance(account.get("id"), int):
+        raise PublishError(f"cannot resolve the account id of '{login}': the answer holds none")
+    return f"{account['id']}+{login}@users.noreply.github.com"
 
 
 def check(root: Path, instrukt_bin: Path) -> str:
@@ -174,7 +180,8 @@ def main() -> int:
         command.add_argument("--root", type=Path, required=True)
     for command in (chk, pub, pkg):
         command.add_argument("--instrukt-bin", type=Path, required=True)
-    wri.add_argument("--login", required=True)
+    for flag in ("--api-url", "--login"):
+        wri.add_argument(flag, required=True)
     for command in (pub, pkg):
         command.add_argument("--ref", required=True)
     for command in (wri, pub, pkg):
@@ -192,7 +199,7 @@ def main() -> int:
             print(require_restore_point(args.root.resolve()))
             return 0
         if args.command == "writer":
-            email = writer_email(args.login)
+            email = writer_email(args.api_url, args.login)
             _write_output(args.github_output, {"name": args.login, "email": email})
             print(f"commits as {args.login} <{email}>")
             return 0

@@ -5,11 +5,21 @@
   
   '''
 # ---
-# name: test_an_unresolved_app_account_stops_the_run
+# name: test_an_answer_without_an_account_id_stops_the_run
   tuple(
     1,
     '''
-      error: cannot resolve the account id of 'example-publisher[bot]': no id returned
+      error: cannot resolve the account id of 'example-publisher[bot]': the answer holds none
+  
+    ''',
+    '',
+  )
+# ---
+# name: test_an_unknown_app_account_stops_the_run
+  tuple(
+    1,
+    '''
+      error: cannot resolve the account id of 'example-publisher[bot]': HTTP Error 404: Not Found
   
     ''',
     '',

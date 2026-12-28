@@ -73,7 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
-        run: python3 -I pipeline/scripts/company-skill/domain.py writer --login "$LOGIN" --github-output "$GITHUB_OUTPUT"
+        run: python3 -I pipeline/scripts/company-skill/domain.py writer --api-url "$GITHUB_API_URL" --login "$LOGIN" --github-output "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repository
