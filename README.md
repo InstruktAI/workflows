@@ -532,10 +532,17 @@ described under company knowledge.
 
 1. Mark documents that must stay on the computer `visibility: local` and remove
    references to them until `domain-skill-check.yml` passes.
-2. Add the callers above, pinned to a release that has these workflows.
-3. Publish once while `plugins/<domain>/.claude-plugin/plugin.json` is still
+2. If the repository holds such documents, first wait for an Instrukt release
+   that resolves
+   [InstruktAI/instrukt#335](https://github.com/InstruktAI/instrukt/issues/335).
+   Until then the catalog entry it writes has `"source": "./"`, and installing
+   from that catalog copies the whole repository, `local` documents included.
+   Neither the check nor `claude plugin validate` reports it. A plugin installed
+   from a release tag's `plugins/<domain>` holds the skill alone.
+3. Add the callers above, pinned to a release that has these workflows.
+4. Publish once while `plugins/<domain>/.claude-plugin/plugin.json` is still
    committed: Instrukt continues from its version.
-4. Then remove the committed `plugins/<domain>/`, the old builder and the old
+5. Then remove the committed `plugins/<domain>/`, the old builder and the old
    release workflow in a reviewed change, and release with
    `domain-skill-release.yml`.
 

@@ -115,6 +115,10 @@ And the default branch is unchanged
 - Without a stable Instrukt release, runs resolve the current edge release. A
   new edge release can change rendered output without a source change; the next
   publication carries it, and a release waits for that publication.
+- The renderer decides the catalog entry, including the folder it installs. With
+  an entry whose source is the repository root, installing from the repository's
+  own catalog copies every file, documents kept local included. The skill folder
+  and a release's plugin folder never hold them.
 - Existing releases are recorded by GitHub. The workflow reads no other record
   of released versions.
 
