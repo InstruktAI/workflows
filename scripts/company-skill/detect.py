@@ -1,4 +1,4 @@
-"""Detect native vs legacy company repositories and run isolated `instrukt` commands."""
+"""Identify company and domain repositories and run isolated `instrukt` commands."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from render import MASTER, SLUG  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 CONFIG, COMPANY_PREFIX = "instrukt.yaml", "company-"
+DOMAINS, INDEX = "docs/domain", "index.yaml"
 
 
 class DetectionError(Exception):
@@ -24,6 +25,7 @@ class DetectionError(Exception):
 class RepoMode(StrEnum):
     NATIVE = "native"
     LEGACY = "legacy"
+    DOMAIN = "domain"
 
 
 @dataclass(frozen=True)
@@ -52,17 +54,36 @@ def _is_regular_file(path: Path) -> bool:
     return path.is_file()
 
 
+def _read_config(config: Path) -> tuple[bool, object]:
+    """Whether instrukt.yaml declares a company repository, and its project value."""
+    doc = _parse_yaml(config)
+    if not isinstance(doc, dict):
+        raise DetectionError(f"{CONFIG} must contain a YAML mapping")
+    flag = doc.get("company_repository")
+    if flag is not None and not isinstance(flag, bool):
+        raise DetectionError(f"{CONFIG}: company_repository must be a boolean")
+    return flag is True, doc.get("project")
+
+
+def detect_domains(root: Path) -> tuple[str, ...]:
+    """The domain positions of a non-company checkout, opted-out ones included."""
+    if not _is_regular_file(config := root / CONFIG):
+        raise DetectionError(f"no {CONFIG} in {root}")
+    if _read_config(config)[0]:
+        raise DetectionError(f"{CONFIG} declares a company repository; use the company-skill workflows")
+    names = tuple(sorted(index.parent.name for index in (root / DOMAINS).glob(f"*/{INDEX}")))
+    if not names:
+        raise DetectionError(f"no domain position ({DOMAINS}/<name>/{INDEX}) in {root}")
+    if invalid := [name for name in names if not SLUG.match(name)]:
+        raise DetectionError(f"invalid domain name: {', '.join(invalid)}")
+    return names
+
+
 def detect_repo(root: Path) -> DetectedRepo:
-    """Classify a checkout as native (instrukt.yaml) or legacy (AGENTS.master.md)."""
+    """Classify a company checkout as native (instrukt.yaml) or legacy (AGENTS.master.md)."""
     if _is_regular_file(config := root / CONFIG):
-        doc = _parse_yaml(config)
-        if not isinstance(doc, dict):
-            raise DetectionError(f"{CONFIG} must contain a YAML mapping")
-        flag = doc.get("company_repository")
-        if flag is not None and not isinstance(flag, bool):
-            raise DetectionError(f"{CONFIG}: company_repository must be a boolean")
-        if flag is True:
-            project = doc.get("project")
+        is_company, project = _read_config(config)
+        if is_company:
             if not isinstance(project, str) or not project.startswith(COMPANY_PREFIX) or not SLUG.match(key := project.removeprefix(COMPANY_PREFIX)):
                 raise DetectionError(f"{CONFIG}: project must be '{COMPANY_PREFIX}<slug>'")
             return DetectedRepo(RepoMode.NATIVE, key)
@@ -93,7 +114,7 @@ def run_instrukt(instrukt_bin: Path, root: Path, args: Sequence[str], home_dir: 
 def run_instrukt_commands(instrukt_bin: Path | None, root: Path, commands: Sequence[Sequence[str]], home_dir: Path) -> None:
     """Validate executable binary and run a sequence of instrukt commands, failing closed."""
     if instrukt_bin is None or not instrukt_bin.is_file() or not os.access(instrukt_bin, os.X_OK):
-        raise DetectionError(f"native mode requires an executable --instrukt-bin (got {instrukt_bin})")
+        raise DetectionError(f"an executable --instrukt-bin is required (got {instrukt_bin})")
     for cmd in commands:
         res = run_instrukt(instrukt_bin, root, cmd, home_dir)
         if res.returncode != 0:

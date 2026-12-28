@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve, verify, and install the released `instrukt` binary for native company repos."""
+"""Resolve, verify, and install the released `instrukt` binary for native company and domain repos."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import IO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from detect import DetectionError, RepoMode, detect_repo  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
+from detect import DetectionError, RepoMode, detect_domains, detect_repo  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 RELEASES_BASE = "https://github.com/InstruktAI/instrukt/releases"
 TARGETS: dict[tuple[str, str], str] = {("Linux", "x86_64"): "x86_64-unknown-linux-gnu", ("Linux", "aarch64"): "aarch64-unknown-linux-gnu", ("Linux", "arm64"): "aarch64-unknown-linux-gnu", ("Darwin", "arm64"): "aarch64-apple-darwin"}
@@ -174,8 +174,13 @@ def _extract_verified_binary(archive_path: Path, asset: str, work_dir: Path) -> 
         raise ReleaseError(f"cannot read tar archive {asset}: {error}") from error
 
 
-def prepare(root: Path, version: str, channel: str, github_output: Path | None) -> str:
-    if (detected := detect_repo(root)).mode is RepoMode.LEGACY:
+def prepare(root: Path, version: str, channel: str, github_output: Path | None, *, domain: bool = False) -> str:
+    if domain:
+        mode, name = RepoMode.DOMAIN, ", ".join(detect_domains(root))
+    else:
+        detected = detect_repo(root)
+        mode, name = detected.mode, detected.company_key
+    if mode is RepoMode.LEGACY:
         _write_output(github_output, {OutputKey.MODE: RepoMode.LEGACY.value})
         return "detected legacy company repository; skipping instrukt download"
     resolved_channel, tag = _resolve_channel_and_tag(version, channel)
@@ -183,8 +188,8 @@ def prepare(root: Path, version: str, channel: str, github_output: Path | None) 
         raise ReleaseError(f"unsupported platform {host[0]}/{host[1]}")
     with _https_stream(f"{RELEASES_BASE}/download/{tag}/SHA256SUMS") as response:
         rel = _parse_checksums(bytes(response.read()).decode("utf-8"), resolved_channel, tag, TARGETS[host])
-    _write_output(github_output, {OutputKey.MODE: RepoMode.NATIVE.value, OutputKey.CACHE_KEY: f"instrukt-{rel.target}-{rel.sha256}", OutputKey.RELEASE_TAG: rel.tag, OutputKey.ASSET_NAME: rel.asset, OutputKey.ASSET_SHA256: rel.sha256, OutputKey.EXPECTED_VERSION: rel.expected_version})
-    return f"detected native '{detected.company_key}'; resolved instrukt {rel.expected_version} ({rel.target})"
+    _write_output(github_output, {OutputKey.MODE: mode.value, OutputKey.CACHE_KEY: f"instrukt-{rel.target}-{rel.sha256}", OutputKey.RELEASE_TAG: rel.tag, OutputKey.ASSET_NAME: rel.asset, OutputKey.ASSET_SHA256: rel.sha256, OutputKey.EXPECTED_VERSION: rel.expected_version})
+    return f"detected {mode.value} '{name}'; resolved instrukt {rel.expected_version} ({rel.target})"
 
 
 def install(tag: str, asset: str, sha256: str, expected_version: str, bin_dir: Path) -> str:
@@ -222,6 +227,7 @@ def main() -> int:
     prep, inst = sub.add_parser("prepare"), sub.add_parser("install")
     prep.add_argument("--root", type=Path, required=True)
     prep.add_argument("--github-output", type=Path, default=None)
+    prep.add_argument("--domain", action="store_true", help="the checkout publishes its domain positions")
     for flag in ("--version", "--channel"):
         prep.add_argument(flag, default="")
     for flag in ("--tag", "--asset", "--sha256", "--expected-version"):
@@ -229,7 +235,7 @@ def main() -> int:
     inst.add_argument("--bin-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
-        print(prepare(args.root.resolve(), args.version, args.channel, args.github_output) if args.command == "prepare" else install(args.tag, args.asset, args.sha256, args.expected_version, args.bin_dir.resolve()))
+        print(prepare(args.root.resolve(), args.version, args.channel, args.github_output, domain=args.domain) if args.command == "prepare" else install(args.tag, args.asset, args.sha256, args.expected_version, args.bin_dir.resolve()))
     except (DetectionError, ReleaseError, UnicodeDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

@@ -22,4 +22,4 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: Run scenario-bound functional acceptance tests
-        run: uv run --locked pytest -m functional -v
+        run: uv run --locked pytest tests/release -m functional -v

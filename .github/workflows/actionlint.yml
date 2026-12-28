@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           yq --version
-          python3 -I scripts/check-pins.py .github/workflows/*.yml
+          python3 -I scripts/check-pins.py .github/workflows/*.yml .github/actions/*/action.yml
           python3 -I scripts/check-pins.py test/fixtures/pin-check/good/*.yml
           for bad in test/fixtures/pin-check/bad/*.yml; do
             if python3 -I scripts/check-pins.py "$bad" > /dev/null; then

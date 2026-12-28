@@ -1,0 +1,34 @@
+name: self-test-domain-skill
+
+# Runs the domain-skill commands with the released instrukt binary against a
+# synthetic repository and a local bare remote. The binary comes
+# through the same renderer action the reusable workflows use.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  functional:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Lint
+        run: pipx run --spec ruff==0.14.0 ruff check tests/publication
+      - id: instrukt
+        uses: ./.github/actions/instrukt-renderer
+        with:
+          root: test/fixtures/domain-skill
+      - name: Run the functional tests
+        env:
+          INSTRUKT_BIN: ${{ steps.instrukt.outputs.binary }}
+        run: uv run --locked pytest tests/publication -m functional -v

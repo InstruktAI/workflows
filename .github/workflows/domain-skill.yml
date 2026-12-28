@@ -1,0 +1,105 @@
+name: domain-skill
+
+# Publishes the skills of a repository's own documentation domains to its
+# default branch: skills/<domain>/ and .claude-plugin/marketplace.json, only
+# when they changed. The commit is pushed as the repository's GitHub App, whose
+# ruleset bypass is its own. A bypass for the job token would open the default
+# branch to every workflow in the repository, so that token stays read-only and
+# is never the writer.
+
+on:
+  workflow_call:
+    inputs:
+      app-client-id:
+        description: Client id of the GitHub App that writes the generated output
+        type: string
+        required: true
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
+        type: string
+        default: ''
+    secrets:
+      app-private-key:
+        description: Private key of that GitHub App; a run without it is refused
+        required: false
+    outputs:
+      changed:
+        description: Whether this run published a commit
+        value: ${{ jobs.publish.outputs.changed }}
+      commit:
+        description: Default-branch commit that holds the published skills
+        value: ${{ jobs.publish.outputs.commit }}
+      skills:
+        description: JSON object of each published skill's name and version
+        value: ${{ jobs.publish.outputs.skills }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.publish.outputs.changed }}
+      commit: ${{ steps.publish.outputs.commit }}
+      skills: ${{ steps.publish.outputs.skills }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pipeline
+          persist-credentials: false
+      - name: Admit only a trusted run on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py admit --operation publish --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --default-branch "$DEFAULT_BRANCH"
+      - name: Require the GitHub App
+        env:
+          CLIENT_ID: ${{ inputs.app-client-id }}
+          HAS_PRIVATE_KEY: ${{ secrets.app-private-key != '' }}
+        run: |
+          if [[ -z "$CLIENT_ID" || "$HAS_PRIVATE_KEY" != 'true' ]]; then
+            echo '::error::publishing needs app-client-id and app-private-key; the job token is never the writer'
+            exit 1
+          fi
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+      - name: Resolve the App's commit identity
+        id: writer
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+        run: |
+          id="$(gh api "/users/$LOGIN" --jq .id)"
+          {
+            echo "name=$LOGIN"
+            echo "email=$id+$LOGIN@users.noreply.github.com"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+          token: ${{ steps.app.outputs.token }}
+      - id: instrukt
+        uses: ./pipeline/.github/actions/instrukt-renderer
+        with:
+          root: repository
+          instrukt-version: ${{ inputs.instrukt-version }}
+          instrukt-channel: ${{ inputs.instrukt-channel }}
+      - name: Render and publish when changed
+        id: publish
+        env:
+          INSTRUKT_BIN: ${{ steps.instrukt.outputs.binary }}
+          WRITER_NAME: ${{ steps.writer.outputs.name }}
+          WRITER_EMAIL: ${{ steps.writer.outputs.email }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py publish --root repository --instrukt-bin "$INSTRUKT_BIN" --ref "$GITHUB_REF" --committer-name "$WRITER_NAME" --committer-email "$WRITER_EMAIL" --github-output "$GITHUB_OUTPUT"
