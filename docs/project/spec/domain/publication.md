@@ -56,7 +56,7 @@ None. Runs enter through the caller's `workflow_call`.
   admission of writing runs, confinement, the publication commit, and the
   plugin tree, tag and archive of a release.
 - **Does not own:** document selection, visibility, compression, reference
-  validation, skill layout and versions (`project/instrukt/spec/domain/publication`);
+  validation, skill layout and versions (the Instrukt renderer);
   the caller's triggers, run serialization, GitHub App, rulesets and choice of
   when to release (the calling repository).
 - **Published contracts:** the `workflow_call` interfaces of `company-skill.yml`,
@@ -77,7 +77,9 @@ This context emits no platform events.
 
 ## Governing designs and decisions
 
-- general/policy/commits, section on the generated documentation CI writer.
+- A shared workflow writes generated output to a default branch only through a
+  dedicated GitHub App with minimal privileges and refuses every other path
+  (`general/policy/commits`).
 
 ## Context map position
 
