@@ -1,0 +1,47 @@
+name: domain-skill-check
+
+# Read-only pull request validation of the skills of a repository's own
+# documentation domains. The committed skills/<domain>/ may lag on a branch;
+# domain-skill.yml renders them again on the default branch.
+
+on:
+  workflow_call:
+    inputs:
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pipeline
+          persist-credentials: false
+      - id: instrukt
+        uses: ./pipeline/.github/actions/instrukt-renderer
+        with:
+          root: repository
+          instrukt-version: ${{ inputs.instrukt-version }}
+          instrukt-channel: ${{ inputs.instrukt-channel }}
+      - name: Validate the domain skills
+        env:
+          INSTRUKT_BIN: ${{ steps.instrukt.outputs.binary }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py check --root repository --instrukt-bin "$INSTRUKT_BIN"

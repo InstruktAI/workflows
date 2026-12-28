@@ -25,3 +25,17 @@ paths:
       # Same job-context properties: scripts/judged-release is checked out from
       # the commit this reusable workflow was loaded from.
       - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/domain-skill.yml:
+    ignore:
+      # Same job-context properties: the scripts and the renderer action are
+      # checked out from the commit this reusable workflow was loaded from.
+      - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/domain-skill-check.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/domain-skill-release.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'
+  .github/workflows/verify-domain-skill.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'

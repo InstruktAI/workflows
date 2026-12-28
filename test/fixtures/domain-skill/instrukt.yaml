@@ -1,0 +1,4 @@
+schema_version: 8
+project: example-tools
+github:
+  repository: example-org/example-tools

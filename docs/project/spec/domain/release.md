@@ -152,8 +152,14 @@ This context emits no platform events.
   `workflows/release` reads each consuming project's published completed
   releases and Git tags as its authoritative baseline and used-version record
   without owning publication or recovery.
+<!-- planned-change:publish-domain-skills -->
 - `InstruktAI/workflows` carries no `project/workflows/spec/domain/context-map`
   snippet while `release` is its sole modeled bounded context.
+<!-- change:publish-domain-skills -->
+- `InstruktAI/workflows` carries no `project/workflows/spec/domain/context-map`
+  snippet: `release` and `project/workflows/spec/domain/publication` exchange
+  nothing.
+<!-- /planned-change:publish-domain-skills -->
 
 ## Allowed values
 

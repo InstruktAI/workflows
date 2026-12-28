@@ -1,0 +1,68 @@
+name: verify-domain-skill
+
+# Not for callers. Runs domain-skill.yml's publication command in a verification
+# sandbox, which has no GitHub App, with that repository's own job token. It
+# refuses a repository without the restore point verification/seed-sandbox.sh
+# sets, so every commit it pushes can be taken back by the teardown.
+
+on:
+  workflow_call:
+    inputs:
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
+        type: string
+        default: ''
+    outputs:
+      changed:
+        description: Whether this run published a commit
+        value: ${{ jobs.publish.outputs.changed }}
+      commit:
+        description: Default-branch commit that holds the published skills
+        value: ${{ jobs.publish.outputs.commit }}
+      skills:
+        description: JSON object of each published skill's name and version
+        value: ${{ jobs.publish.outputs.skills }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.publish.outputs.changed }}
+      commit: ${{ steps.publish.outputs.commit }}
+      skills: ${{ steps.publish.outputs.skills }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pipeline
+          persist-credentials: false
+      - name: Admit only a trusted run on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py admit --operation publish --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --default-branch "$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+      - name: Require the sandbox's restore point
+        run: python3 -I pipeline/scripts/company-skill/domain.py require-restore-point --root repository
+      - id: instrukt
+        uses: ./pipeline/.github/actions/instrukt-renderer
+        with:
+          root: repository
+          instrukt-version: ${{ inputs.instrukt-version }}
+          instrukt-channel: ${{ inputs.instrukt-channel }}
+      - name: Render and publish when changed
+        id: publish
+        env:
+          INSTRUKT_BIN: ${{ steps.instrukt.outputs.binary }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py publish --root repository --instrukt-bin "$INSTRUKT_BIN" --ref "$GITHUB_REF" --github-output "$GITHUB_OUTPUT"

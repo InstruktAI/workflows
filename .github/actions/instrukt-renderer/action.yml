@@ -1,0 +1,43 @@
+name: instrukt-renderer
+description: Resolve, cache and verify the released instrukt binary for a repository that owns domains.
+
+inputs:
+  root:
+    description: Checkout of the repository to render
+    required: true
+  instrukt-version:
+    description: Stable instrukt version to pin; empty follows the channel
+    default: ''
+  instrukt-channel:
+    description: Release channel, edge or stable
+    default: ''
+
+outputs:
+  binary:
+    description: Path of the verified binary
+    value: ${{ runner.temp }}/instrukt-bin/instrukt
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the instrukt release
+      id: prepare
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+        INSTRUKT_VERSION: ${{ inputs.instrukt-version }}
+        INSTRUKT_CHANNEL: ${{ inputs.instrukt-channel }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../../scripts/company-skill/release.py" prepare --domain --root "$ROOT" --version "$INSTRUKT_VERSION" --channel "$INSTRUKT_CHANNEL" --github-output "$GITHUB_OUTPUT"
+    - name: Cache instrukt binary
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/instrukt-bin
+        key: ${{ steps.prepare.outputs.cache-key }}
+    - name: Install verified instrukt binary
+      shell: bash
+      env:
+        TAG: ${{ steps.prepare.outputs.release-tag }}
+        ASSET: ${{ steps.prepare.outputs.asset-name }}
+        SHA256: ${{ steps.prepare.outputs.asset-sha256 }}
+        EXPECTED_VERSION: ${{ steps.prepare.outputs.expected-version }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../../scripts/company-skill/release.py" install --tag "$TAG" --asset "$ASSET" --sha256 "$SHA256" --expected-version "$EXPECTED_VERSION" --bin-dir "$RUNNER_TEMP/instrukt-bin"

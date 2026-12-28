@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from detect import DetectionError, RepoMode, detect_repo, resolve_repo, run_instrukt_commands  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
-from render import CATALOG, ENTRYPOINT, Catalog, RenderError, manifest_version, render_into, resolve_repository_name, resolve_slug  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
+from render import CATALOG, ENTRYPOINT, Catalog, JsonObject, RenderError, manifest_version, render_into, resolve_repository_name, resolve_slug  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
 ATTEMPTS = 3
 BOT_NAME = "github-actions[bot]"
@@ -25,9 +26,9 @@ class PublishError(Exception):
     pass
 
 
-def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def git(root: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     # git has no Python API in the standard library; workflow scripts run under python3 -I.
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=root, env={**os.environ, **(env or {})}, capture_output=True, text=True)
 
 
 def must(result: subprocess.CompletedProcess[str]) -> None:
@@ -41,14 +42,15 @@ def branch_of(ref: str) -> str:
     return ref.removeprefix("refs/heads/")
 
 
-def _setup_branch(root: Path, ref: str) -> str:
+def setup_branch(root: Path, ref: str, name: str = BOT_NAME, email: str = BOT_EMAIL) -> str:
     branch = branch_of(ref)
-    must(git(root, "config", "user.name", BOT_NAME))
-    must(git(root, "config", "user.email", BOT_EMAIL))
+    must(git(root, "config", "user.name", name))
+    must(git(root, "config", "user.email", email))
     return branch
 
 
-def _check_confinement(root: Path, company_key: str) -> None:
+def confined_paths(root: Path, files: frozenset[str], folders: tuple[str, ...]) -> list[str]:
+    """Every changed path, refusing any outside the given files and folders."""
     status = git(root, "status", "--porcelain=v1", "-z", "-uall")
     must(status)
     tokens, paths = iter(status.stdout.split("\0")), []
@@ -57,13 +59,20 @@ def _check_confinement(root: Path, company_key: str) -> None:
             paths.append(entry[3:])
             if ("R" in entry[:2] or "C" in entry[:2]) and (orig := next(tokens, "")):
                 paths.append(orig)
-    allowed, prefix = {ENTRYPOINT, CATALOG}, f"skills/{company_key}/"
-    disallowed = [p for p in paths if p not in allowed and not p.startswith(prefix)]
+    disallowed = [p for p in paths if p not in files and not p.startswith(folders)]
     if disallowed:
         raise PublishError(f"refusing out-of-scope changes: {', '.join(disallowed)}")
+    return paths
 
 
-def _commit_and_push(root: Path, branch: str, attempt: int, message: str, *, clean: bool = False) -> bool:
+def skill_version(entry: JsonObject | None, name: str) -> str:
+    version = entry.get("version") if entry is not None else None
+    if not isinstance(version, str) or not SEMVER.match(version):
+        raise PublishError(f"{CATALOG}: missing valid SemVer version for '{name}'")
+    return version
+
+
+def commit_and_push(root: Path, branch: str, attempt: int, message: str, *, clean: bool = False) -> bool:
     must(git(root, "commit", "--quiet", "--message", message))
     pushed = git(root, "push", "origin", f"HEAD:refs/heads/{branch}")
     if pushed.returncode == 0:
@@ -78,7 +87,7 @@ def _commit_and_push(root: Path, branch: str, attempt: int, message: str, *, cle
 
 def publish_native(root: Path, ref: str, instrukt_bin: Path | None) -> str:
     """Render native company knowledge with instrukt and push declared paths when changed."""
-    branch, company_key = _setup_branch(root, ref), ""
+    branch, company_key = setup_branch(root, ref), ""
     for attempt in range(1, ATTEMPTS + 1):
         detected = detect_repo(root)
         if detected.mode is not RepoMode.NATIVE:
@@ -86,22 +95,19 @@ def publish_native(root: Path, ref: str, instrukt_bin: Path | None) -> str:
         company_key = detected.company_key
         with tempfile.TemporaryDirectory(prefix="instrukt-home-") as home:
             run_instrukt_commands(instrukt_bin, root, (("docs", "render"), ("docs", "skills")), Path(home))
-        _check_confinement(root, company_key)
+        confined_paths(root, frozenset({ENTRYPOINT, CATALOG}), (f"skills/{company_key}/",))
         must(git(root, "add", "--all", "--", ENTRYPOINT, f"skills/{company_key}", CATALOG))
         if git(root, "diff", "--cached", "--quiet").returncode == 0:
             return f"the rendering of {company_key} is unchanged; nothing to publish"
-        entry = Catalog.parse((root / CATALOG).read_text(encoding="utf-8")).entry(company_key)
-        version = entry.get("version") if entry is not None else None
-        if not isinstance(version, str) or not SEMVER.match(version):
-            raise PublishError(f"{CATALOG}: missing valid SemVer version for '{company_key}'")
-        if _commit_and_push(root, branch, attempt, f"chore: render {company_key} knowledge, skill {version}", clean=True):
+        version = skill_version(Catalog.parse((root / CATALOG).read_text(encoding="utf-8")).entry(company_key), company_key)
+        if commit_and_push(root, branch, attempt, f"chore: render {company_key} knowledge, skill {version}", clean=True):
             return f"published {company_key} skill {version} to {branch}"
     raise PublishError(f"could not publish the rendering of {company_key} after {ATTEMPTS} attempts")
 
 
 def publish(root: Path, name: str, slug: str, ref: str, repository_name: str = "") -> str:
     """Publish the legacy rendering to the branch of ref; what was done, as one line."""
-    branch = _setup_branch(root, ref)
+    branch = setup_branch(root, ref)
     plugin_json = root / "plugins" / slug / ".claude-plugin" / "plugin.json"
     for attempt in range(1, ATTEMPTS + 1):
         render_into(root, name, slug, repository_name)
@@ -109,7 +115,7 @@ def publish(root: Path, name: str, slug: str, ref: str, repository_name: str = "
         if git(root, "diff", "--cached", "--quiet").returncode == 0:
             return f"the rendering of {slug} is unchanged; nothing to publish"
         version = manifest_version(plugin_json.read_text(encoding="utf-8"))
-        if _commit_and_push(root, branch, attempt, f"chore: render {slug} knowledge, plugin {version}"):
+        if commit_and_push(root, branch, attempt, f"chore: render {slug} knowledge, plugin {version}"):
             return f"published {slug} plugin {version} to {branch}"
     raise PublishError(f"could not publish the rendering of {slug} after {ATTEMPTS} attempts")
 

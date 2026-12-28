@@ -1,0 +1,20 @@
+{
+  "name": "example-tools",
+  "owner": {
+    "name": "example-org"
+  },
+  "plugins": [
+    {
+      "name": "house-rules",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/house-rules"],
+      "description": "Rules written by hand."
+    },
+    {
+      "name": "workshop",
+      "source": "./plugins/workshop",
+      "description": "How the example workshop takes and finishes orders."
+    }
+  ]
+}

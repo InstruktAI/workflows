@@ -1,0 +1,53 @@
+# serializer version: 1
+# name: test_a_company_repository_is_refused
+  '''
+  error: instrukt.yaml declares a company repository; use the company-skill workflows
+  
+  '''
+# ---
+# name: test_an_answer_without_an_account_id_stops_the_run
+  tuple(
+    1,
+    '''
+      error: cannot resolve the account id of 'example-publisher[bot]': the answer holds none
+  
+    ''',
+    '',
+  )
+# ---
+# name: test_an_unknown_app_account_stops_the_run
+  tuple(
+    1,
+    '''
+      error: cannot resolve the account id of 'example-publisher[bot]': HTTP Error 404: Not Found
+  
+    ''',
+    '',
+  )
+# ---
+# name: test_publication_refuses_a_change_outside_the_generated_paths
+  '''
+  error: refusing out-of-scope changes: skills/house-rules/SKILL.md
+  
+  '''
+# ---
+# name: test_the_app_commits_under_its_own_account
+  tuple(
+    0,
+    '',
+    '''
+      name=example-publisher[bot]
+      email=1234567+example-publisher[bot]@users.noreply.github.com
+  
+    ''',
+  )
+# ---
+# name: test_the_sandbox_proof_runs_only_where_a_restore_point_exists
+  tuple(
+    1,
+    '''
+      error: this repository holds no verification restore point; call domain-skill.yml
+  
+    ''',
+  )
+# ---

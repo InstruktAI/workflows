@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Type check
-        run: pipx run --spec mypy==1.18.2 mypy --strict --python-version 3.12 scripts/company-skill/detect.py scripts/company-skill/release.py scripts/company-skill/check.py scripts/company-skill/publish.py scripts/company-skill/render.py
+        run: pipx run --spec mypy==1.18.2 mypy --strict --python-version 3.12 scripts/company-skill/detect.py scripts/company-skill/release.py scripts/company-skill/check.py scripts/company-skill/publish.py scripts/company-skill/render.py scripts/company-skill/domain.py
       - name: Lint
         run: pipx run --spec ruff==0.14.0 ruff check scripts/company-skill test/company-skill
       - name: Resolve released instrukt binary for native tests

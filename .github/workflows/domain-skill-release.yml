@@ -1,0 +1,75 @@
+name: domain-skill-release
+
+# Releases one published domain skill as a versioned plugin. The tag
+# v<version> points at a commit that adds plugins/<skill>/ on top of the
+# default branch, which itself is not written. Catalogs that install
+# plugins/<skill> at the latest release's tag pick the version up, so only a
+# manual dispatch releases.
+
+on:
+  workflow_call:
+    inputs:
+      skill:
+        description: Domain whose published skill is released
+        type: string
+        required: true
+      instrukt-version:
+        description: Optional stable instrukt version to pin (e.g. v0.1.0)
+        type: string
+        default: ''
+      instrukt-channel:
+        description: Optional instrukt release channel (edge or stable)
+        type: string
+        default: ''
+    outputs:
+      tag:
+        description: Tag of the release
+        value: ${{ jobs.release.outputs.tag }}
+      commit:
+        description: Commit the tag points at
+        value: ${{ jobs.release.outputs.commit }}
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+      commit: ${{ steps.package.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: pipeline
+          persist-credentials: false
+      - name: Admit only a trusted run on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py admit --operation release --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --default-branch "$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+      - id: instrukt
+        uses: ./pipeline/.github/actions/instrukt-renderer
+        with:
+          root: repository
+          instrukt-version: ${{ inputs.instrukt-version }}
+          instrukt-channel: ${{ inputs.instrukt-channel }}
+      - name: Package the published skill and tag it
+        id: package
+        env:
+          INSTRUKT_BIN: ${{ steps.instrukt.outputs.binary }}
+          SKILL: ${{ inputs.skill }}
+        run: python3 -I pipeline/scripts/company-skill/domain.py package --root repository --instrukt-bin "$INSTRUKT_BIN" --ref "$GITHUB_REF" --skill "$SKILL" --output-dir "$RUNNER_TEMP/plugin" --github-output "$GITHUB_OUTPUT"
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          SKILL: ${{ inputs.skill }}
+        run: gh release create "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$SKILL $TAG" --generate-notes

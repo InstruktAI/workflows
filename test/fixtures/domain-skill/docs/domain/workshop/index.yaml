@@ -1,0 +1,6 @@
+description: How the example workshop takes and finishes orders.
+expanded:
+  - workshop/policy/orders
+listed:
+  - workshop/procedure/finish-order
+  - workshop/concept/bench-access
