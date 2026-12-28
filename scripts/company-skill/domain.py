@@ -16,7 +16,6 @@ from detect import DetectionError, detect_domains, run_instrukt_commands  # noqa
 from publish import ATTEMPTS, BOT_EMAIL, BOT_NAME, PublishError, commit_and_push, confined_paths, git, must, setup_branch, skill_version  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 from render import CATALOG, Catalog, JsonObject, RenderError  # noqa: E402 module-import-not-at-top: sibling script dir must be on sys.path under python3 -I
 
-MANIFEST = ".claude-plugin/plugin.json"
 MANIFEST_FIELDS = ("name", "version", "description", "author")
 
 
@@ -112,7 +111,7 @@ def _plugin_commit(root: Path, skill: str, manifest: JsonObject, message: str) -
         _read(root, "read-tree", "HEAD", env=index)
         _read(root, "rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", folder, env=index)
         _read(root, "read-tree", f"--prefix={folder}/skills/{skill}/", f"HEAD:skills/{skill}", env=index)
-        _read(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{folder}/{MANIFEST}", env=index)
+        _read(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{folder}/.claude-plugin/plugin.json", env=index)
         tree = _read(root, "write-tree", env=index)
     return _read(root, "commit-tree", tree, "-p", "HEAD", "-m", message)
 
