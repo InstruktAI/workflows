@@ -35,6 +35,13 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
     - `self-test-judged-release.yml` exercising the scenario-bound functional
       acceptance suite (`tests/release/test_judged_release.py`) for
       `scripts/judged-release/`.
+
+<!-- planned:publish-domain-skills -->
+    - `self-test-domain-skill.yml` exercising
+      `tests/publication/test_domain_skill.py` with the released instrukt
+      binary and the `.github/actions/instrukt-renderer` action.
+<!-- /planned:publish-domain-skills -->
+
   - **Reusable consumer workflows without in-repository `workflow_call`
     self-tests** — specifically trusted default-branch workflows such as
     `judged-release.yml` (which reject `pull_request` triggers, install
@@ -248,7 +255,25 @@ Secret names only; values never enter documentation, logs, or artifacts.
   and `verification/teardown-sandbox.sh` to seed, dispatch, inspect, download
   private artifacts from, and reset `InstruktAI/remote-sandbox`.
 
+<!-- planned:publish-domain-skills -->
+### Domain skill workflows in the sandbox
+
+- `domain-skill-check.yml` and `domain-skill-release.yml` run in
+  `InstruktAI/remote-sandbox` as they are, seeded through `--seed-dir` with a
+  copy of `test/fixtures/domain-skill`.
+- `verify-domain-skill.yml` runs the publication command of `domain-skill.yml`
+  with the sandbox's `GITHUB_TOKEN` and refuses every other repository.
+- `domain-skill.yml` itself proves only its refusals there: the sandbox has no
+  GitHub App, so a trusted run stops at the missing credentials.
+<!-- /planned:publish-domain-skills -->
+
 ### Explicitly declared blind spots
+
+<!-- planned:publish-domain-skills -->
+- **`domain-skill.yml` writing as a GitHub App:** the sandbox has no App, so
+  token minting, the App's commit identity and its ruleset bypass are first
+  exercised by the owner who sets one up.
+<!-- /planned:publish-domain-skills -->
 
 - **`deploy-cloudflare.yml` live Cloudflare account deployment:** No dedicated
   organization Cloudflare sandbox account is provisioned in the credential

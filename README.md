@@ -27,12 +27,18 @@ toolchain, pipelines just push buttons.
 | `bench.yml`            | CodSpeed benchmarks (Rust, Python) with regression reports on PRs (see below) |
 | `company-skill.yml`    | Render a company's knowledge into `AGENTS.md`, `skills/<key>/` (or legacy `plugins/<slug>/`), and catalog; publish when changed (see below) |
 | `company-skill-check.yml` | Read-only pull request validation for native and legacy company repositories (see below) |
+| `domain-skill-check.yml` | Read-only pull request validation of the skills of a repository's own documentation domains (see below) |
+| `domain-skill.yml`     | Publish those skills into `skills/<domain>/` and the catalog on the default branch, as a GitHub App (see below) |
+| `domain-skill-release.yml` | Release one published domain skill as a versioned plugin, by manual dispatch (see below) |
 | `judged-release.yml`   | Intelligence-operated release judgment via Claude subscription, mandatory release summary, SemVer decision, and same-run handoff (see below) |
 
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
 `self-test-dep-pr-review.yml`, `self-test-bench.yml`,
-`self-test-company-skill.yml`, `self-test-judged-release.yml`.
+`self-test-company-skill.yml`, `self-test-domain-skill.yml`,
+`self-test-judged-release.yml`, and `verify-domain-skill.yml` (proves domain
+publication in the private verification sandbox; it refuses every other
+repository).
 
 Shared config, not workflows:
 
@@ -426,6 +432,124 @@ Repositories without `company_repository: true` that carry `AGENTS.master.md`
 continue running the legacy `render.py` path with no `instrukt` download: pass
 `company-name` (and optional `company-slug`, defaulting from `company-<slug>`),
 rendering `AGENTS.md`, `plugins/<slug>/`, and `.claude-plugin/marketplace.json`.
+
+## Domain skills: `domain-skill-check.yml`, `domain-skill.yml` and `domain-skill-release.yml`
+
+A repository that owns documentation domains (`docs/domain/<name>/index.yaml`,
+with a committed `instrukt.yaml` that declares no company repository) publishes
+each domain as a skill. Instrukt decides which documents a skill holds, keeps
+`visibility: local` documents out, validates references and raises the version.
+These workflows add no selection of their own.
+
+| Workflow | Runs on | Caller job grants | Writes |
+| -------- | ------- | ----------------- | ------ |
+| `domain-skill-check.yml` | any event | `contents: read` | nothing |
+| `domain-skill.yml` | `push` or `workflow_dispatch` on the default branch | `contents: read` | `skills/<domain>/` and `.claude-plugin/marketplace.json`, as the GitHub App |
+| `domain-skill-release.yml` | `workflow_dispatch` on the default branch | `contents: write` | the tag `v<version>` and its GitHub Release |
+
+```yaml
+name: domain-skill
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    uses: InstruktAI/workflows/.github/workflows/domain-skill-check.yml@v1
+
+  publish:
+    if: github.event_name != 'pull_request'
+    # Every workflow that pushes to the default branch queues in one group.
+    concurrency:
+      group: main-writer
+      cancel-in-progress: false
+    uses: InstruktAI/workflows/.github/workflows/domain-skill.yml@v1
+    with:
+      app-client-id: ${{ vars.SKILL_PUBLISHER_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.SKILL_PUBLISHER_PRIVATE_KEY }}
+```
+
+```yaml
+name: release-skill
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: InstruktAI/workflows/.github/workflows/domain-skill-release.yml@v1
+    with:
+      skill: <domain>
+```
+
+All three take the optional `instrukt-version` and `instrukt-channel` inputs
+described under company knowledge.
+
+- **Check** fails exactly when publication would. It does not judge the
+  repository's other documents, and a committed skill that lags behind its
+  sources on a branch is not a finding.
+- **Publish** refuses any change outside its two paths and pushes nothing when
+  the rendering is unchanged. Its push starts the repository's push workflows
+  once more, and that run finds nothing to do. Outputs: `changed`, `commit` (the
+  default-branch commit that holds the skills) and `skills` (a JSON object of
+  names and versions).
+- **Release** tags a commit that adds `plugins/<domain>/` on top of the default
+  branch, which itself is not written. That folder holds the published skill and
+  a `.claude-plugin/plugin.json` with its name, version and description, so
+  catalogs that install `git-subdir` `plugins/<domain>` at a release tag keep
+  working. The release carries the same folder as
+  `<domain>-plugin-v<version>.zip`. It refuses a skill that lags behind its
+  sources and a version that is already released. Outputs: `tag` and `commit`.
+  Catalogs that follow the latest release pick it up, which is why publishing
+  never releases.
+
+### Set up by the repository's owner
+
+1. Create or choose a GitHub App whose only repository permission is
+   `contents: write`, and install it on this repository alone.
+2. Store its client id as an Actions variable and its private key as an Actions
+   secret. `domain-skill.yml` refuses to run without them.
+3. Where a ruleset protects the default branch, add that App as a bypass actor.
+   Its generated commits then reach the branch without the required checks or
+   review; the sources they come from were reviewed. Never add a bypass for
+   GitHub Actions itself: it would apply to every workflow in the repository.
+4. `domain-skill-release.yml` creates its tag with the caller's job token. It
+   cannot release where a ruleset reserves `v*` tags for another actor.
+
+### Adopt in a repository that built its own plugin
+
+1. Mark documents that must stay on the computer `visibility: local` and remove
+   references to them until `domain-skill-check.yml` passes.
+2. Add the callers above, pinned to a release that has these workflows.
+3. Publish once while `plugins/<domain>/.claude-plugin/plugin.json` is still
+   committed: Instrukt continues from its version.
+4. Then remove the committed `plugins/<domain>/`, the old builder and the old
+   release workflow in a reviewed change, and release with
+   `domain-skill-release.yml`.
+
+### Roll back
+
+- Disable the caller workflows, revert the adoption change and the generated
+  commits in a reviewed change, and the earlier builder and release path work
+  as before. Removing the App's bypass closes the write path at once.
+- Tags never move. A catalog returns to an earlier plugin by pinning that
+  release's tag. When catalogs follow the latest release, mark the earlier
+  release as latest.
+- After a rollback, release with a version above every existing tag.
+- To stay on an earlier version of these workflows, pin its exact
+  `InstruktAI/workflows` release tag instead of `@v1`.
 
 ## Intelligence-operated releases: `judged-release.yml`
 
