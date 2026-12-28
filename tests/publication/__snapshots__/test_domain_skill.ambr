@@ -1,0 +1,13 @@
+# serializer version: 1
+# name: test_a_company_repository_is_refused
+  '''
+  error: instrukt.yaml declares a company repository; use the company-skill workflows
+  
+  '''
+# ---
+# name: test_publication_refuses_a_change_outside_the_generated_paths
+  '''
+  error: refusing out-of-scope changes: skills/house-rules/SKILL.md
+  
+  '''
+# ---

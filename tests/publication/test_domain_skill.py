@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import Any
 import zipfile
 
 import pytest
@@ -203,12 +204,12 @@ def test_a_release_never_moves_a_tag_that_holds_another_plugin(workshop: Worksho
     assert _git(workshop.remote, "rev-parse", "v0.3.1") == before
 
 
-def test_publication_refuses_a_change_outside_the_generated_paths(workshop: Workshop) -> None:
+def test_publication_refuses_a_change_outside_the_generated_paths(workshop: Workshop, snapshot: Any) -> None:
     before = workshop.head()
     (workshop.checkout / "skills" / "house-rules" / "SKILL.md").write_text("changed\n", encoding="utf-8")
     refused = workshop.cli("publish", "--ref", MAIN)
     assert refused.returncode == 1
-    assert "skills/house-rules/SKILL.md" in refused.stderr
+    assert refused.stderr == snapshot
     assert workshop.head() == before
 
 
@@ -234,11 +235,11 @@ def test_publication_renders_again_when_the_default_branch_moved(workshop: Works
     assert "with a signed quote" in workshop.show("main:skills/workshop/SKILL.md")
 
 
-def test_a_company_repository_is_refused(workshop: Workshop) -> None:
+def test_a_company_repository_is_refused(workshop: Workshop, snapshot: Any) -> None:
     workshop.edit("instrukt.yaml", "project: example-tools", "project: company-example\ncompany_repository: true")
     refused = workshop.cli("check")
     assert refused.returncode == 1
-    assert "company-skill" in refused.stderr
+    assert refused.stderr == snapshot
 
 
 def _admit(cwd: Path, operation: str, event: str, ref: str) -> int:
