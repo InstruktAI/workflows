@@ -11,3 +11,12 @@
   
   '''
 # ---
+# name: test_the_sandbox_proof_runs_only_where_a_restore_point_exists
+  tuple(
+    1,
+    '''
+      error: this repository holds no verification restore point; call domain-skill.yml
+  
+    ''',
+  )
+# ---

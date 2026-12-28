@@ -76,6 +76,13 @@ def admit(operation: Operation, event: str, ref: str, default_branch: str) -> st
     return f"admitted {operation.value} from {event} on {default_branch}"
 
 
+def require_restore_point(root: Path) -> str:
+    """Refuse a repository that verification/seed-sandbox.sh has not prepared for a run."""
+    if not _read(root, "ls-remote", "origin", "refs/tags/verify-baseline/*"):
+        raise PublishError("this repository holds no verification restore point; call domain-skill.yml")
+    return "found the verification restore point"
+
+
 def check(root: Path, instrukt_bin: Path) -> str:
     names = detect_domains(root)
     _instrukt(instrukt_bin, root, "docs", "skills", "--validate")
@@ -148,12 +155,13 @@ def package(root: Path, ref: str, skill: str, instrukt_bin: Path, output_dir: Pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    adm, chk, pub, pkg = (sub.add_parser(name) for name in ("admit", "check", "publish", "package"))
+    adm, res, chk, pub, pkg = (sub.add_parser(name) for name in ("admit", "require-restore-point", "check", "publish", "package"))
     adm.add_argument("--operation", type=Operation, choices=list(Operation), required=True)
     for flag in ("--event", "--ref", "--default-branch"):
         adm.add_argument(flag, required=True)
-    for command in (chk, pub, pkg):
+    for command in (res, chk, pub, pkg):
         command.add_argument("--root", type=Path, required=True)
+    for command in (chk, pub, pkg):
         command.add_argument("--instrukt-bin", type=Path, required=True)
     for command in (pub, pkg):
         command.add_argument("--ref", required=True)
@@ -166,6 +174,9 @@ def main() -> int:
     try:
         if args.command == "admit":
             print(admit(args.operation, args.event, args.ref, args.default_branch))
+            return 0
+        if args.command == "require-restore-point":
+            print(require_restore_point(args.root.resolve()))
             return 0
         root, instrukt_bin = args.root.resolve(), args.instrukt_bin.resolve()
         if args.command == "check":

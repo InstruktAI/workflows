@@ -242,6 +242,17 @@ def test_a_company_repository_is_refused(workshop: Workshop, snapshot: Any) -> N
     assert refused.stderr == snapshot
 
 
+def _require_restore_point(workshop: Workshop) -> subprocess.CompletedProcess[str]:
+    return _run(workshop.checkout, sys.executable, "-I", str(DOMAIN_CLI), "require-restore-point", "--root", str(workshop.checkout))
+
+
+def test_the_sandbox_proof_runs_only_where_a_restore_point_exists(workshop: Workshop, snapshot: Any) -> None:
+    refused = _require_restore_point(workshop)
+    assert (refused.returncode, refused.stderr) == snapshot
+    _git(workshop.checkout, "push", "--quiet", "origin", "HEAD:refs/tags/verify-baseline/example-run")
+    assert _require_restore_point(workshop).returncode == 0
+
+
 def _admit(cwd: Path, operation: str, event: str, ref: str) -> int:
     return _run(cwd, sys.executable, "-I", str(DOMAIN_CLI), "admit", "--operation", operation, "--event", event, "--ref", ref, "--default-branch", "main").returncode
 

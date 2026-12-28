@@ -1,8 +1,9 @@
 name: verify-domain-skill
 
-# Not for callers. Runs domain-skill.yml's publication command in the private
-# verification sandbox, which has no GitHub App, with that repository's own job
-# token. It refuses every other repository.
+# Not for callers. Runs domain-skill.yml's publication command in a verification
+# sandbox, which has no GitHub App, with that repository's own job token. It
+# refuses a repository without the restore point verification/seed-sandbox.sh
+# sets, so every commit it pushes can be taken back by the teardown.
 
 on:
   workflow_call:
@@ -39,12 +40,6 @@ jobs:
       commit: ${{ steps.publish.outputs.commit }}
       skills: ${{ steps.publish.outputs.skills }}
     steps:
-      - name: Refuse any repository but the sandbox
-        run: |
-          if [[ "$GITHUB_REPOSITORY" != 'InstruktAI/remote-sandbox' ]]; then
-            echo '::error::verify-domain-skill runs only in the verification sandbox; call domain-skill.yml'
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -58,6 +53,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repository
+      - name: Require the sandbox's restore point
+        run: python3 -I pipeline/scripts/company-skill/domain.py require-restore-point --root repository
       - id: instrukt
         uses: ./pipeline/.github/actions/instrukt-renderer
         with:

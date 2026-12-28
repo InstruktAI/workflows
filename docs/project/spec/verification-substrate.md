@@ -262,7 +262,8 @@ Secret names only; values never enter documentation, logs, or artifacts.
   `InstruktAI/remote-sandbox` as they are, seeded through `--seed-dir` with a
   copy of `test/fixtures/domain-skill`.
 - `verify-domain-skill.yml` runs the publication command of `domain-skill.yml`
-  with the sandbox's `GITHUB_TOKEN` and refuses every other repository.
+  with the sandbox's `GITHUB_TOKEN` and refuses a repository without a
+  `verify-baseline/*` restore point.
 - `domain-skill.yml` itself proves only its refusals there: the sandbox has no
   GitHub App, so a trusted run stops at the missing credentials.
 <!-- /planned:publish-domain-skills -->

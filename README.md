@@ -37,8 +37,8 @@ repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
 `self-test-dep-pr-review.yml`, `self-test-bench.yml`,
 `self-test-company-skill.yml`, `self-test-domain-skill.yml`,
 `self-test-judged-release.yml`, and `verify-domain-skill.yml` (proves domain
-publication in the private verification sandbox; it refuses every other
-repository).
+publication in a verification sandbox; it refuses a repository without the
+restore point `verification/seed-sandbox.sh` sets).
 
 Shared config, not workflows:
 
