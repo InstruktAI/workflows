@@ -1,0 +1,27 @@
+name: self-test-codeql
+
+# Runs codeql.yml from this commit over this repository without publishing:
+# GitHub refuses published results while default setup is on, which it is here.
+# What it proves: the pinned action analyses each language in the build mode the
+# workflow sets, on a token that can write nothing. What it cannot prove is a
+# published result.
+
+on:
+  pull_request:
+    paths: &exercised
+      - .github/workflows/codeql.yml
+      - .github/workflows/self-test-codeql.yml
+  push:
+    branches: [main]
+    paths: *exercised
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    uses: ./.github/workflows/codeql.yml
+    with:
+      languages: '["actions", "python", "rust"]'
+      upload: false

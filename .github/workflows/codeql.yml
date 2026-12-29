@@ -1,0 +1,48 @@
+name: codeql
+
+# CodeQL code scanning for the languages the caller names, in place of GitHub's
+# default setup, which analyses every push to the default branch whatever it
+# changed. The caller owns the triggers. GitHub refuses the results while default
+# setup is on; README "Code scanning" has the switch.
+#
+# Categories and build mode are the ones default setup uses, so its alerts stay
+# matched. Build mode `none` covers Actions, C/C++, C#, Java, JavaScript/TypeScript,
+# Python, Ruby and Rust. Go, Kotlin and Swift need a build: keep default setup there.
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: 'JSON list of CodeQL languages, named as in default setup, for example ["actions", "python"]'
+        type: string
+        required: true
+      upload:
+        description: Publish the results to code scanning. false analyses without publishing, which also works while default setup is on
+        type: boolean
+        default: true
+
+# No `permissions` here: the caller's grant is what the job holds, so a run that
+# publishes nothing needs no write access.
+
+jobs:
+  analyze:
+    # Results that were not published never report under the published check's name.
+    name: Analyze (${{ matrix.language }})${{ !inputs.upload && ', not published' || '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+          upload: ${{ inputs.upload && 'always' || 'never' }}
+          upload-database: ${{ inputs.upload }}
