@@ -24,7 +24,9 @@ check() {
     return
   fi
   id=$(cut -f1 <<<"$found")
-  log=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs")
+  # The log holds terminal colours, which gh refuses by default. It is searched
+  # here and never printed.
+  log=$(gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs")
   if ! grep -q 'fixture test ran' <<<"$log"; then
     echo "::error::$call: make test did not run"
     status=1
