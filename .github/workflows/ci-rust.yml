@@ -6,10 +6,27 @@ on:
       run-e2e:
         type: boolean
         default: true
+      e2e-at-integration:
+        description: On a pull request from `<slug>/work` in the same repository, leave `make e2e` to the integration candidate and report as `ci (development)` instead of `ci`
+        type: boolean
+        default: false
+      working-directory:
+        description: Directory holding the Makefile and project manifests, relative to the repo root
+        type: string
+        default: '.'
 
 jobs:
   ci:
+    # One evaluation decides both the check's name and whether `make e2e` runs, so
+    # a commit whose e2e was left out can never carry the full check's name.
+    strategy:
+      matrix:
+        lane: ["${{ inputs.run-e2e && inputs.e2e-at-integration && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'development' || 'full' }}"]
+    name: ${{ matrix.lane == 'development' && 'ci (development)' || 'ci' }}
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -18,12 +35,18 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ inputs.working-directory }}
 
       - name: Lint and test
         run: make lint test
 
+      - name: E2E left to the integration candidate
+        if: ${{ matrix.lane == 'development' }}
+        run: echo "::notice::make e2e did not run on this todo's pull request; the integration candidate runs it"
+
       - name: E2E gate
-        if: ${{ inputs.run-e2e }}
+        if: ${{ inputs.run-e2e && matrix.lane == 'full' }}
         run: |
           if grep -qE '^e2e:' Makefile 2>/dev/null; then
             make e2e

@@ -1,0 +1,78 @@
+name: self-test-ci
+
+# Runs ci-rust.yml, ci-python.yml and ci-node.yml from this commit against the
+# fixtures under test/fixtures/, each with its defaults and with
+# e2e-at-integration, then reads from GitHub which check name each call reported
+# and from its log whether `make e2e` ran. On a pull request from `<slug>/work`
+# in this repository the opted-in calls must report `ci (development)` without
+# it; on every other event, and for every other call, `ci` with it.
+
+on:
+  pull_request:
+    paths: &exercised
+      - .github/workflows/ci-*.yml
+      - .github/workflows/self-test-ci.yml
+      - test/ci/**
+      - test/fixtures/cargo/**
+      - test/fixtures/uv/**
+      - test/fixtures/npm/**
+  push:
+    branches: [main]
+    paths: *exercised
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      working-directory: test/fixtures/cargo
+
+  rust-opted-in:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      working-directory: test/fixtures/cargo
+      e2e-at-integration: true
+
+  python:
+    uses: ./.github/workflows/ci-python.yml
+    with:
+      working-directory: test/fixtures/uv
+
+  python-opted-in:
+    uses: ./.github/workflows/ci-python.yml
+    with:
+      working-directory: test/fixtures/uv
+      e2e-at-integration: true
+
+  node:
+    uses: ./.github/workflows/ci-node.yml
+    with:
+      working-directory: test/fixtures/npm
+
+  node-opted-in:
+    uses: ./.github/workflows/ci-node.yml
+    with:
+      working-directory: test/fixtures/npm
+      e2e-at-integration: true
+
+  lanes:
+    name: check names match what ran
+    needs: [rust, rust-opted-in, python, python-opted-in, node, node-opted-in]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare each call's check name with its log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: bash test/ci/check-lanes.sh
