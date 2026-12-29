@@ -311,8 +311,9 @@ gh api -X POST repos/OWNER/REPO/rulesets --input - <<'JSON'
 JSON
 ```
 
-`integration_id` ties the check to that app, so no other app or workflow can
-satisfy it by reusing the name. A required check also applies to direct pushes
+`integration_id` ties the check to that app, so no other app can satisfy it by
+reusing the name. Every workflow of a repository reports through the same app,
+GitHub Actions, so keep a required name unique among them. A required check also applies to direct pushes
 to the default branch: if release automation pushes there, give only that
 identity a bypass, never Renovate.
 
