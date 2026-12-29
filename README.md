@@ -21,6 +21,7 @@ toolchain, pipelines just push buttons.
 | `ci-node.yml`          | Node/TS repos: install, `make lint test`, `make e2e` when present |
 | `ci-python.yml`        | Python repos: uv install, `make lint test`, `make e2e` when present |
 | `ci-rust.yml`          | Rust repos: toolchain, `make lint test`, `make e2e` when present |
+| `codeql.yml`           | CodeQL code scanning on the caller's triggers, in place of GitHub's default setup (see below) |
 | `deploy-cloudflare.yml`| Build and deploy `dist/` to a Cloudflare Pages project |
 | `deps-audit.yml`       | Dependency safety gates, auto-detected per ecosystem (see below) |
 | `dep-pr-review.yml`    | Provenance and AI code review of each dependency a Renovate PR updates (see below) |
@@ -32,7 +33,8 @@ toolchain, pipelines just push buttons.
 This repo's own workflows, not for callers: `release.yml` (releases this
 repo, see "Releasing"), `actionlint.yml`, `self-test.yml`,
 `self-test-dep-pr-review.yml`, `self-test-bench.yml`,
-`self-test-company-skill.yml`, `self-test-judged-release.yml`.
+`self-test-company-skill.yml`, `self-test-judged-release.yml`,
+`self-test-ci.yml`, `self-test-codeql.yml`.
 
 Shared config, not workflows:
 
@@ -40,6 +42,155 @@ Shared config, not workflows:
 | ---------------------- | ------------------------------------------------ |
 | `renovate/default.json`| Renovate preset: green non-major updates auto-merge (see below) |
 | `deny/default.toml`    | cargo-deny baseline `deps-audit.yml` uses when a repo ships no `deny.toml` |
+
+## CI pipelines: `ci-node.yml`, `ci-python.yml`, `ci-rust.yml`
+
+By default every call runs `make lint test` and then `make e2e` when the
+Makefile has that target, and reports as `<your job> / ci`. `run-e2e: false`
+never runs `make e2e`; `working-directory` points at a project below the
+repository root.
+
+### Fast checks on a todo's pull request, the full suite once at integration
+
+A project whose work reaches the default branch through an integration
+candidate can leave the heavy tier to that candidate:
+
+```yaml
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: InstruktAI/workflows/.github/workflows/ci-python.yml@v1
+    with:
+      e2e-at-integration: true
+```
+
+| Run | Reports as | Runs |
+| --- | ---------- | ---- |
+| pull request from `<slug>/work` in the same repository | `ci / ci (development)` | `make lint test` |
+| any other pull request, a fork's included, and every other event | `ci / ci` | `make lint test` and `make e2e` |
+
+GitHub ties a check to a commit and a name, so the shorter run never carries
+the full run's name. That protects the default branch only where it requires
+the full name:
+
+1. Require `ci / ci` on the default branch before you set the input. Without a
+   required check, a todo's pull request can be merged without `make e2e`. With
+   it, GitHub refuses the todo's commit until the full run passed on it.
+2. Let integration candidates come from a branch that does not end in `/work`,
+   and run this workflow on their pull request.
+3. A `push` trigger on the default branch runs the full suite again on a commit
+   that just passed as the candidate. Leave it out when only passed candidates
+   reach that branch.
+4. Keep `ci / ci` unique: another workflow of the repository that reports the
+   same name can satisfy the requirement.
+
+`self-test-ci.yml` runs the three pipelines against `test/fixtures/` and checks
+the reported names against what ran.
+
+## Code scanning: `codeql.yml`
+
+GitHub's default CodeQL setup analyses every push to the default branch,
+whatever it changed. With this workflow the caller decides when each analysis
+runs:
+
+```yaml
+name: codeql
+
+on:
+  pull_request:
+    paths: &analysed
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "rust-toolchain*"
+      - ".cargo/**"
+      - "**/*.py"
+      - ".github/workflows/**"
+      - "**/action.yml"
+  push:
+    branches: [main]
+    paths: *analysed
+  # New queries find old code: once a week, whatever changed.
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codeql:
+    # Optional: leave a todo's own pull request to its integration candidate.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work')) }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: InstruktAI/workflows/.github/workflows/codeql.yml@v1
+    with:
+      languages: '["actions", "python", "rust"]'
+```
+
+List the paths your analysed languages are read from:
+
+| Language | Paths |
+| -------- | ----- |
+| `actions` | `.github/workflows/**`, `**/action.yml`, `**/action.yaml` |
+| `javascript-typescript` | `**/*.js`, `**/*.jsx`, `**/*.mjs`, `**/*.cjs`, `**/*.ts`, `**/*.tsx`, `**/*.html` |
+| `python` | `**/*.py` |
+| `rust` | `**/*.rs`, `**/Cargo.toml`, `**/Cargo.lock`, `rust-toolchain*`, `.cargo/**` |
+
+- A run analyses every language in the list. Where one is slow, give it a caller
+  workflow of its own with only its paths.
+- Languages that need a build (Go, Kotlin, Swift) are not supported; keep
+  default setup for those.
+- Do not make its checks required while the triggers have `paths`: GitHub
+  leaves the check of a workflow that did not start pending, which blocks the
+  merge.
+
+### Switching from default setup
+
+GitHub refuses this workflow's results while default setup is on, so each
+repository switches once. It takes a repository administrator, and nothing
+scans the default branch between steps 2 and 3.
+
+1. Add the caller with `upload: false` and the languages default setup analyses
+   (`gh api repos/OWNER/REPO/code-scanning/default-setup`; `javascript` and
+   `typescript` are one language here, `javascript-typescript`). Its pull request
+   then runs the analyses without publishing them; on a todo's own pull request,
+   add the optional `if:` only afterwards.
+2. Switch default setup off, remove `upload: false` and merge:
+
+   ```sh
+   gh api -X PATCH repos/OWNER/REPO/code-scanning/default-setup -f state=not-configured
+   ```
+
+3. Analyse the default branch at once and confirm a new result per language:
+
+   ```sh
+   gh workflow run codeql.yml -R OWNER/REPO --ref main
+   gh api 'repos/OWNER/REPO/code-scanning/analyses?ref=refs/heads/main&per_page=20' \
+     --jq '.[] | [.created_at, .category, .analysis_key, .error] | @tsv'
+   ```
+
+   If it fails, switch back with `-f state=configured`.
+4. Open an existing alert and look at the configurations of the default branch
+   under "Affected branches". The categories are default setup's, so alerts and
+   dismissals carry over. If default setup is still listed beside the new
+   configuration, delete it there: GitHub keeps the alerts of a configuration
+   that no longer runs
+   [open indefinitely](https://docs.github.com/en/code-security/reference/code-scanning/troubleshoot-analysis-errors/results-different-than-expected).
 
 ## Dependency safety: `deps-audit.yml`
 

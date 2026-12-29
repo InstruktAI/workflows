@@ -35,6 +35,18 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
     - `self-test-judged-release.yml` exercising the scenario-bound functional
       acceptance suite (`tests/release/test_judged_release.py`) for
       `scripts/judged-release/`.
+
+<!-- planned:share-ci-cost-savings -->
+    - `self-test-ci.yml` exercising reusable `ci-rust.yml`, `ci-python.yml` and
+      `ci-node.yml` against fixtures, and comparing the check names GitHub
+      reports with what each run's log shows. One pull request shows one lane:
+      the development lane needs a pull request from `<slug>/work`, the full
+      lane any other branch at the same commit;
+    - `self-test-codeql.yml` exercising reusable `codeql.yml` without
+      publishing, on a read-only token.
+<!-- /planned:share-ci-cost-savings -->
+
+<!-- planned-change:share-ci-cost-savings -->
   - **Reusable consumer workflows without in-repository `workflow_call`
     self-tests** — specifically trusted default-branch workflows such as
     `judged-release.yml` (which reject `pull_request` triggers, install
@@ -45,6 +57,18 @@ private sandbox consumer repository `InstruktAI/remote-sandbox`.
     exact-candidate GitHub-hosted `ubuntu-latest` execution inside authorized
     private sandbox consumer `InstruktAI/remote-sandbox` calling
     `InstruktAI/workflows/.github/workflows/<workflow-file>@<candidate-sha>`.
+<!-- change:share-ci-cost-savings -->
+  - **Reusable consumer workflows without in-repository `workflow_call`
+    self-tests** — specifically trusted default-branch workflows such as
+    `judged-release.yml` (which reject `pull_request` triggers, install
+    checksum-pinned Linux binaries, and depend on consumer GitHub Releases,
+    tags, workflow artifacts, and live `CLAUDE_CODE_OAUTH_TOKEN` execution) as
+    well as `company-skill.yml` and `company-skill-check.yml` when modified with
+    live behavioral risk:
+    exact-candidate GitHub-hosted `ubuntu-latest` execution inside authorized
+    private sandbox consumer `InstruktAI/remote-sandbox` calling
+    `InstruktAI/workflows/.github/workflows/<workflow-file>@<candidate-sha>`.
+<!-- /planned-change:share-ci-cost-savings -->
 
 ### Execution host and portability
 
@@ -249,6 +273,12 @@ Secret names only; values never enter documentation, logs, or artifacts.
   private artifacts from, and reset `InstruktAI/remote-sandbox`.
 
 ### Explicitly declared blind spots
+
+<!-- planned:share-ci-cost-savings -->
+- **`codeql.yml` publishing results:** GitHub refuses them while default setup
+  is on, as it is in `InstruktAI/workflows`. Publication and the continuity of
+  existing alerts are first observed where a repository switches.
+<!-- /planned:share-ci-cost-savings -->
 
 - **`deploy-cloudflare.yml` live Cloudflare account deployment:** No dedicated
   organization Cloudflare sandbox account is provisioned in the credential
