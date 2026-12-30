@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "InstruktAI shared Renovate preset: actions pinned to commit SHAs with their version as a comment; green non-major updates auto-merge after a 3-day release age once every check, dep-pr-review included, has passed; advisory fixes skip the wait.",
+  "description": "InstruktAI shared Renovate preset: actions pinned to commit SHAs with their version as a comment; green updates that do not break auto-merge after a 3-day release age once every check, dep-pr-review included, has passed; advisory fixes skip the wait; breaking updates are labelled needs-agent and wait for an agent to settle them.",
   "extends": [
     "config:recommended",
     ":semanticCommits",
@@ -12,7 +12,7 @@
   "minimumReleaseAge": "3 days",
   "packageRules": [
     {
-      "description": "Non-major updates merge once every check on the PR is green.",
+      "description": "Updates that do not break merge once every check on the PR is green.",
       "matchUpdateTypes": [
         "minor",
         "patch",
@@ -22,11 +22,25 @@
       "automerge": true
     },
     {
-      "description": "Major updates wait for a human.",
+      "description": "Major updates wait for an agent.",
       "matchUpdateTypes": [
         "major"
       ],
-      "automerge": false
+      "automerge": false,
+      "addLabels": [
+        "needs-agent"
+      ]
+    },
+    {
+      "description": "Below 1.0 a minor update may break as well.",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchCurrentVersion": "/^[=~^v]*0\\./",
+      "automerge": false,
+      "addLabels": [
+        "needs-agent"
+      ]
     }
   ],
   "vulnerabilityAlerts": {

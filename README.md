@@ -40,7 +40,7 @@ Shared config, not workflows:
 
 | File                   | Purpose                                          |
 | ---------------------- | ------------------------------------------------ |
-| `renovate/default.json`| Renovate preset: green non-major updates auto-merge (see below) |
+| `renovate/default.json`| Renovate preset: green updates that do not break auto-merge (see below) |
 | `deny/default.toml`    | cargo-deny baseline `deps-audit.yml` uses when a repo ships no `deny.toml` |
 
 ## CI pipelines: `ci-node.yml`, `ci-python.yml`, `ci-rust.yml`
@@ -252,8 +252,10 @@ What it sets: `config:recommended`, `:semanticCommits` and
 commit SHA with its version as a comment (`@<sha> # v1.2.3`); minor, patch, pin
 and digest updates auto-merge with `automergeType: "pr"` and
 `platformAutomerge: false`, so Renovate merges itself only once every status
-check and check run present on the PR is green (see the limit below); majors
-never auto-merge; non-security updates wait `minimumReleaseAge: "3 days"`,
+check and check run present on the PR is green (see the limit below); breaking
+updates, which are majors and minors of a version below 1.0, never auto-merge
+and get the `needs-agent` label, by which instrukt hands a green one to the
+repository's integrator; non-security updates wait `minimumReleaseAge: "3 days"`,
 vulnerability fixes skip the wait and get the `security` label; lock file
 maintenance is off: it would move every transitive dependency to brand-new
 versions with no release age to wait for, which is the window malicious
