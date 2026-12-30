@@ -424,9 +424,10 @@ def detect(base: Path, head: Path) -> tuple[list[Change], list[str]]:
     for key, new_pins in sorted(new_all.items()):
         ecosystem, name, rel = key
         old_pins = old_all.get(key, [])
-        old_keys = {json.dumps(p, sort_keys=True) for p in old_pins}
+        # Keyed by the pin itself: one repeated in the file is one candidate.
+        old_keys = {json.dumps(p, sort_keys=True): p for p in old_pins}
         new_keys = {json.dumps(p, sort_keys=True) for p in new_pins}
-        removed = [p for p in old_pins if json.dumps(p, sort_keys=True) not in new_keys]
+        removed = [p for key, p in old_keys.items() if key not in new_keys]
         for pin in new_pins:
             if json.dumps(pin, sort_keys=True) in old_keys:
                 continue
