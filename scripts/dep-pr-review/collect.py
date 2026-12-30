@@ -77,7 +77,10 @@ class HttpError(Exception):
         self.status = status
 
 
-def http_get(url: str, accept: str | None = None, limit: int = MAX_DOWNLOAD) -> bytes:
+def http_get(url: str, accept: str | None = None, limit: int = MAX_DOWNLOAD, truncate: bool = False) -> bytes:
+    """The body of `url`. One over `limit` bytes is an error, because a cut
+    artifact is not the published one; with `truncate` its first `limit`
+    bytes are returned instead, for text that is useful in part."""
     headers = {"User-Agent": USER_AGENT}
     if accept:
         headers["Accept"] = accept
@@ -91,9 +94,9 @@ def http_get(url: str, accept: str | None = None, limit: int = MAX_DOWNLOAD) -> 
             data = response.read(limit + 1)
     except urllib.error.HTTPError as error:
         raise HttpError(url, error.code) from None
-    if len(data) > limit:
+    if len(data) > limit and not truncate:
         raise ValueError(f"{url} is larger than {limit} bytes")
-    return data
+    return data[:limit]
 
 
 def http_json(url: str, accept: str | None = None):
@@ -205,10 +208,10 @@ def release_notes(repo: str | None, tags: list[str]) -> str:
         for name in ("CHANGELOG.md", "CHANGES.md", "HISTORY.md", "RELEASES.md"):
             try:
                 text = http_get(f"https://raw.githubusercontent.com/{repo}/{urllib.parse.quote(tags[-1])}/{name}",
-                                limit=MAX_NOTES_BYTES * 4).decode("utf-8", "replace")
+                                limit=MAX_NOTES_BYTES, truncate=True).decode("utf-8", "replace")
             except HttpError:
                 continue
-            parts.append(f"## {name} at {tags[-1]} (first {MAX_NOTES_BYTES} bytes)\n\n{text[:MAX_NOTES_BYTES]}\n")
+            parts.append(f"## {name} at {tags[-1]} (first {MAX_NOTES_BYTES} bytes)\n\n{text}\n")
             break
     return "\n".join(parts) or f"No GitHub release found for {', '.join(tags) or 'this version'} in {repo}.\n"
 
